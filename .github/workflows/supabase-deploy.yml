@@ -1,0 +1,61 @@
+# Supabase にマイグレーション（テーブル定義）と Edge Function を反映する
+#   * main ブランチの supabase/ 以下が変わったとき、または手動実行（Actions タブ → Run workflow）で動く
+#   * 必要な Secrets: SUPABASE_URL, SUPABASE_DB_PASSWORD, SUPABASE_ACCESS_TOKEN,
+#                     GEMINI_API_KEY, MODEL_SERVICE_URL, MODEL_SERVICE_TOKEN
+name: Deploy Supabase
+
+on:
+  push:
+    branches: [main]
+    paths: ["supabase/**", ".github/workflows/supabase-deploy.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: supabase-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 3.5.0
+
+      - name: Check secrets and find the project ref
+        run: |
+          for v in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_URL; do
+            if [ -z "${!v}" ]; then echo "::error::Secret $v が設定されていません（README の手順を参照）"; exit 1; fi
+          done
+          # https://<project-ref>.supabase.co → <project-ref>
+          ref=$(echo "$SUPABASE_URL" | sed -E 's#^https?://([a-z0-9]+)\.supabase\.co/?$#\1#')
+          if [ "$ref" = "$SUPABASE_URL" ]; then echo "::error::SUPABASE_URL の形式が想定と違います（https://xxxx.supabase.co）"; exit 1; fi
+          echo "PROJECT_REF=$ref" >> "$GITHUB_ENV"
+
+      - name: Link project
+        run: supabase link --project-ref "$PROJECT_REF" --yes
+
+      - name: Apply migrations
+        run: supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
+
+      - name: Set Edge Function secrets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_SERVICE_URL: ${{ secrets.MODEL_SERVICE_URL }}
+          MODEL_SERVICE_TOKEN: ${{ secrets.MODEL_SERVICE_TOKEN }}
+        run: |
+          umask 077
+          f=$(mktemp)
+          printf 'GEMINI_API_KEY=%s\nMODEL_SERVICE_URL=%s\nMODEL_SERVICE_TOKEN=%s\n' \
+            "$GEMINI_API_KEY" "$MODEL_SERVICE_URL" "$MODEL_SERVICE_TOKEN" > "$f"
+          supabase secrets set --env-file "$f" --yes
+          rm -f "$f"
+
+      - name: Deploy Edge Functions
+        run: supabase functions deploy --use-api --yes
