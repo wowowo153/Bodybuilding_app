@@ -60,3 +60,9 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(4.5em + env(safe-area-inset-bottom)); z-index: 10;
   background: #222; color: #fff; padding: .7em 1em; border-radius: 10px; max-width: 92vw; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
 #toast .link { color: #8fe3c9; margin-left: .6em; }
+.serving-row { display: grid; grid-template-columns: 6em 1fr auto; gap: .5em; align-items: center; margin: .25em 0 .8em; }
+.serving-row .sub { margin: 0; }
+.qty-row { display: flex; gap: .5em; align-items: center; margin-top: .25em; }
+.qty-row input { width: 7em; }
+.qty-row span { color: var(--fg); }
+#tab-meal input[type=search], #tab-foods input[type=search] { margin-bottom: .4em; }

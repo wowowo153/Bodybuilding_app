@@ -3,7 +3,7 @@
  *
  * 呼び出し元: PWA（ログイン済みユーザーのみ）
  *   POST { "image": "<base64>", "mimeType": "image/jpeg" }
- *   → { "name", "brand", "serving", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g", "notes", "model" }
+ *   → { "name", "brand", "serving", "serving_amount", "serving_unit", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g", "notes", "model" }
  *
  * シークレット（GitHub Actions のワークフローが設定する）
  *   GEMINI_API_KEY, MODEL_SERVICE_URL, MODEL_SERVICE_TOKEN
@@ -25,6 +25,8 @@ const json = (body: unknown, status = 200) =>
 
 const PROMPT = `この画像は日本の食品パッケージの「栄養成分表示」です。表示どおりの数値を読み取ってください。
 - serving には「1個（50g）当たり」「100g当たり」など、数値が何あたりかをそのまま書く。
+- serving_amount と serving_unit には、serving を数値と単位に分けて入れる。
+  例：「100g当たり」→ 100 と "g"、「1個（50g）当たり」→ 1 と "個（50g）"、「1本（200ml）当たり」→ 1 と "本（200ml）"。
 - 食塩相当量の表示がなくナトリウムだけのときは salt_eq_g を null にし、sodium_mg にナトリウム量（mg）を入れる。
 - 読み取れない項目は null。推測で埋めない。
 - 商品名やメーカー名が写っていれば name / brand に入れる。なければ null。
@@ -36,6 +38,8 @@ const SCHEMA = {
     name: { type: "STRING", nullable: true },
     brand: { type: "STRING", nullable: true },
     serving: { type: "STRING", nullable: true },
+    serving_amount: { type: "NUMBER", nullable: true },
+    serving_unit: { type: "STRING", nullable: true },
     kcal: { type: "NUMBER", nullable: true },
     protein_g: { type: "NUMBER", nullable: true },
     fat_g: { type: "NUMBER", nullable: true },
@@ -44,7 +48,7 @@ const SCHEMA = {
     sodium_mg: { type: "NUMBER", nullable: true },
     notes: { type: "STRING", nullable: true },
   },
-  required: ["serving", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g", "sodium_mg"],
+  required: ["serving", "serving_amount", "serving_unit", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g", "sodium_mg"],
 };
 
 /** ログイン中のユーザーか確かめる（Supabase Auth に問い合わせる） */
