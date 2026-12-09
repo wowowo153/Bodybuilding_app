@@ -1,0 +1,60 @@
+# PWA（web/ 以下）を GitHub Pages に公開する
+#   * main ブランチの web/ 以下が変わったとき、または手動実行で動く
+#   * config.js は Secrets（SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY）からここで作る。
+#     publishable キーは公開してよいキー。secret キーはここでは使わない。
+#   * 事前に Settings → Pages → Source を「GitHub Actions」にしておく
+name: Deploy PWA to Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write config.js
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          case "$SUPABASE_PUBLISHABLE_KEY" in
+            sb_publishable_*) ;;
+            *) echo "::error::SUPABASE_PUBLISHABLE_KEY は sb_publishable_ で始まるキーにしてください"; exit 1 ;;
+          esac
+          python3 - <<'PY'
+          import json, os
+          cfg = {"supabaseUrl": os.environ["SUPABASE_URL"].rstrip("/"),
+                 "supabaseKey": os.environ["SUPABASE_PUBLISHABLE_KEY"]}
+          open("web/config.js", "w").write("window.APP_CONFIG = " + json.dumps(cfg) + ";\n")
+          PY
+          # 公開のたびに Service Worker のキャッシュ名を変えて、古い画面が残らないようにする
+          sed -i "s/shell-v1/shell-${GITHUB_SHA::8}/" web/sw.js
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
