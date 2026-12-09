@@ -41,8 +41,33 @@ jobs:
       - name: Link project
         run: supabase link --project-ref "$PROJECT_REF" --yes
 
+      # GitHub Actions の実行環境は IPv6 で DB に直接つなげないので、
+      # Supavisor（IPv4 で使える接続プーラー）のセッションモード（5432番）経由で接続する
+      - name: Find the IPv4 pooler connection
+        run: |
+          status=$(curl -sS -o pooler.json -w '%{http_code}' \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/config/database/pooler")
+          if [ "$status" != "200" ]; then
+            echo "::error::接続プーラーの情報を取得できません（HTTP $status）。アクセストークンに「Database pooling config」の Read 権限があるか確認してください"
+            cat pooler.json; exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.parse
+          rows = json.load(open("pooler.json"))
+          rows = rows if isinstance(rows, list) else [rows]
+          row = next((r for r in rows if r.get("database_type", "PRIMARY") == "PRIMARY"), rows[0])
+          pw = urllib.parse.quote(os.environ["SUPABASE_DB_PASSWORD"], safe="")
+          url = f"postgresql://{row['db_user']}:{pw}@{row['db_host']}:5432/{row.get('db_name') or 'postgres'}"
+          print(f"::add-mask::{url}")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"DB_URL={url}\n")
+          print("pooler host:", row["db_host"])
+          PY
+          rm -f pooler.json
+
       - name: Apply migrations
-        run: supabase db push --remote --yes -p "$SUPABASE_DB_PASSWORD"
+        run: supabase db push --remote="$DB_URL" --yes
 
       - name: Set Edge Function secrets
         env:
