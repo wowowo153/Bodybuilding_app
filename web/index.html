@@ -164,6 +164,63 @@
         </div>
       </section>
 
+      <!-- 栄養バランス（目標との過不足） -->
+      <section id="tab-nutrition" class="tab" hidden>
+        <div class="card">
+          <div class="row day-row">
+            <button id="n-prev" aria-label="前の日">‹</button>
+            <input type="date" id="n-day" class="grow">
+            <button id="n-next" aria-label="次の日">›</button>
+          </div>
+          <div id="n-summary"><p class="sub">読み込み中…</p></div>
+        </div>
+        <div class="card" id="n-basis-card" hidden>
+          <h3>目標の計算根拠</h3>
+          <div id="n-basis"></div>
+        </div>
+
+        <form id="profile-form" class="card">
+          <h3>あなたの情報</h3>
+          <p class="sub">目標の計算に使います。体重は「体重・血圧」タブの記録（その日以前で最新）を使い、記録がないときだけ下の体重を使います。</p>
+          <div class="seg" id="p-sex">
+            <button type="button" data-v="male" class="on">男性</button>
+            <button type="button" data-v="female">女性</button>
+          </div>
+          <div class="nutri-grid">
+            <label>生年月日<input type="date" name="birth_date" required></label>
+            <label>身長 cm<input type="number" name="height_cm" step="0.1" min="100" max="250" inputmode="decimal" required></label>
+            <label>体重 kg（記録がないとき用）<input type="number" name="weight_kg" step="0.1" min="20" max="300" inputmode="decimal"></label>
+          </div>
+          <label>ふだんの活動量
+            <select name="activity_level">
+              <option value="low">低い：座っている時間が長い</option>
+              <option value="normal" selected>ふつう：座り仕事＋通勤・家事・軽い運動</option>
+              <option value="high">高い：立ち仕事・力仕事、または運動習慣が多い</option>
+            </select>
+          </label>
+          <label>体重の目標
+            <select name="goal">
+              <option value="lose">減量（必要量の−15%）</option>
+              <option value="maintain" selected>維持</option>
+              <option value="gain">増量（必要量の＋10%）</option>
+            </select>
+          </label>
+          <label>PFCバランスの考え方
+            <select name="pfc_mode">
+              <option value="standard" selected>標準（厚労省の食事摂取基準）</option>
+              <option value="bodymake">ボディメイク（たんぱく質 体重×1.6〜2.2g）</option>
+            </select>
+          </label>
+          <label>食塩の目標
+            <select name="salt_mode">
+              <option value="standard" selected>標準（男性7.5g未満・女性6.5g未満）</option>
+              <option value="bp">血圧が気になる（6g未満）</option>
+            </select>
+          </label>
+          <button type="submit" class="primary">保存して計算する</button>
+        </form>
+      </section>
+
       <!-- 履歴 -->
       <section id="tab-history" class="tab" hidden>
         <p class="sub">1日の区切りは午前4時です。B・Cは代表値（補正前）の目安です。</p>
@@ -174,6 +231,7 @@
     <nav class="tabbar">
       <button data-tab="meal" class="on">食事</button>
       <button data-tab="foods">食品</button>
+      <button data-tab="nutrition">栄養</button>
       <button data-tab="body">体重・血圧</button>
       <button data-tab="history">履歴</button>
     </nav>
