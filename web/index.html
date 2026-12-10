@@ -49,22 +49,12 @@
           <div class="card">
             <div class="row">
               <button id="scan-btn" class="primary grow">JANを読む</button>
-              <button id="new-product-btn">手入力で登録</button>
+              <button id="new-product-btn">新しい商品</button>
             </div>
-            <div class="row">
-              <input type="search" id="product-search" placeholder="商品名・JANで検索" class="grow">
-            </div>
-            <div class="qty">
-              <span>数量</span>
-              <div class="chips" id="a-qty">
-                <button data-v="0.5">半分</button><button data-v="1" class="on">1</button>
-                <button data-v="1.5">1.5</button><button data-v="2">2</button><button data-v="3">3</button>
-              </div>
-              <input type="number" id="a-qty-custom" step="0.1" min="0.1" placeholder="他" inputmode="decimal">
-            </div>
+            <input type="search" id="product-search" placeholder="登録済みの商品を名称・メーカー・JANで検索">
             <ul class="list" id="search-results"></ul>
           </div>
-          <div class="card">
+          <div class="card" id="quick-lists">
             <h3>よく食べる物</h3>
             <ul class="list" id="frequent"></ul>
             <h3>直近</h3>
@@ -75,16 +65,19 @@
         <!-- 区分B -->
         <div id="tier-B" class="tier-panel" hidden>
           <div class="card">
+            <input type="search" id="menu-search" placeholder="登録済みの店名・メニュー名で検索">
+            <ul class="list" id="menu-results"></ul>
             <label>店
-              <div class="row"><select id="venue" class="grow"></select><button id="add-venue">＋店</button></div>
+              <div class="row"><select id="venue" class="grow"></select></div>
             </label>
             <label>メニュー
-              <div class="row"><select id="menu" class="grow"></select><button id="add-menu">＋メニュー</button></div>
+              <div class="row"><select id="menu" class="grow"></select><button id="add-menu">＋店・メニュー</button></div>
             </label>
-            <div class="qty"><span>量</span>
+            <div class="qty"><span>量 <small id="b-unit"></small></span>
               <div class="chips" id="b-size">
                 <button data-v="0.8" data-l="少">少</button><button data-v="1" data-l="普通" class="on">普通</button><button data-v="1.3" data-l="大">大</button>
               </div>
+              <input type="number" id="b-qty-custom" step="0.1" min="0.1" placeholder="他" inputmode="decimal">
             </div>
             <label>メモ（任意）<input type="text" id="b-note" placeholder="例：味玉トッピング、スープ半分"></label>
             <button id="b-save" class="primary">記録する</button>
@@ -107,6 +100,29 @@
             <label>メモ（任意）<input type="text" id="c-note" placeholder="例：付け合わせにキャベツ"></label>
             <button id="c-save" class="primary">記録する（続けて入力できます）</button>
           </div>
+        </div>
+      </section>
+
+      <!-- 食品データ（先に登録しておく） -->
+      <section id="tab-foods" class="tab" hidden>
+        <p class="sub">食べる前に登録しておくと、食事タブで名称やJANで検索して記録できます。</p>
+        <div class="card">
+          <h3>市販品（A）</h3>
+          <div class="row">
+            <button id="f-scan-btn" class="primary grow">JANを読んで登録</button>
+            <button id="f-new-product-btn">手入力で登録</button>
+          </div>
+          <input type="search" id="f-product-search" placeholder="名称・メーカー・JANで絞り込み">
+          <p class="sub" id="f-product-count"></p>
+          <ul class="list" id="f-products"></ul>
+        </div>
+        <div class="card">
+          <h3>外食の店とメニュー（B）</h3>
+          <div class="row">
+            <button id="f-add-menu" class="primary grow">店・メニューを登録</button>
+          </div>
+          <input type="search" id="f-menu-search" placeholder="店名・メニュー名で絞り込み">
+          <ul class="list" id="f-menus"></ul>
         </div>
       </section>
 
@@ -157,6 +173,7 @@
 
     <nav class="tabbar">
       <button data-tab="meal" class="on">食事</button>
+      <button data-tab="foods">食品</button>
       <button data-tab="body">体重・血圧</button>
       <button data-tab="history">履歴</button>
     </nav>
@@ -173,29 +190,79 @@
     <button id="scan-close">閉じる</button>
   </dialog>
 
-  <!-- 商品登録 -->
+  <!-- 商品登録・編集 -->
   <dialog id="product-dialog">
     <form id="product-form" method="dialog">
-      <h3>商品を登録</h3>
+      <h3 id="product-title">商品を登録</h3>
       <p class="sub" id="product-hint"></p>
       <label class="photo-btn">栄養成分表示を撮影して読み取る
         <input type="file" id="label-photo" accept="image/*" capture="environment" hidden>
       </label>
       <p class="sub" id="ocr-status"></p>
-      <label>JAN<input name="jan" inputmode="numeric"></label>
+      <label>JAN<input name="jan" inputmode="numeric" pattern="\d{8,14}" title="8〜14桁の数字"></label>
       <label>商品名<input name="name" required></label>
       <label>メーカー<input name="brand"></label>
-      <label>単位（何あたりの値か）<input name="serving" placeholder="例：1個（50g）当たり"></label>
+      <span class="sub">栄養成分は何あたりの値か（1単位）</span>
+      <div class="serving-row">
+        <input name="serving_amount" type="number" step="any" min="0" inputmode="decimal" placeholder="100" required>
+        <input name="serving_unit" list="unit-options" placeholder="g" required>
+        <span class="sub">当たり</span>
+      </div>
+      <datalist id="unit-options">
+        <option value="g"></option><option value="ml"></option><option value="個"></option><option value="本"></option>
+        <option value="袋"></option><option value="枚"></option><option value="食"></option><option value="杯"></option>
+        <option value="切れ"></option><option value="粒"></option><option value="パック"></option>
+      </datalist>
       <div class="nutri-grid">
-        <label>エネルギー kcal<input name="kcal" type="number" step="any" inputmode="decimal"></label>
-        <label>たんぱく質 g<input name="protein_g" type="number" step="any" inputmode="decimal"></label>
-        <label>脂質 g<input name="fat_g" type="number" step="any" inputmode="decimal"></label>
-        <label>炭水化物 g<input name="carb_g" type="number" step="any" inputmode="decimal"></label>
-        <label>食塩相当量 g<input name="salt_eq_g" type="number" step="any" inputmode="decimal"></label>
+        <label>エネルギー kcal<input name="kcal" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>たんぱく質 g<input name="protein_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>脂質 g<input name="fat_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>炭水化物 g<input name="carb_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>食塩相当量 g<input name="salt_eq_g" type="number" step="any" min="0" inputmode="decimal"></label>
       </div>
       <div class="row">
         <button value="cancel" formnovalidate>やめる</button>
-        <button value="save" class="primary grow">登録して記録</button>
+        <button value="delete" formnovalidate class="danger" id="product-delete" hidden>削除</button>
+        <button value="save" class="primary grow" id="product-save">登録</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 記録（何単位食べたか） -->
+  <dialog id="record-dialog">
+    <form id="record-form" method="dialog">
+      <h3 id="record-name"></h3>
+      <p class="sub" id="record-per"></p>
+      <label>何単位食べたか
+        <div class="qty-row">
+          <input name="units" type="number" step="any" min="0.01" inputmode="decimal" value="1" required>
+          <span id="record-unit"></span>
+        </div>
+      </label>
+      <div class="chips" id="record-chips">
+        <button type="button" data-v="0.5">0.5</button><button type="button" data-v="1">1</button>
+        <button type="button" data-v="1.5">1.5</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button>
+      </div>
+      <p class="totals" id="record-total"></p>
+      <div class="row">
+        <button value="cancel" formnovalidate>やめる</button>
+        <button value="edit" formnovalidate>商品を編集</button>
+        <button value="save" class="primary grow">記録する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 店・メニュー登録 -->
+  <dialog id="menu-dialog">
+    <form id="menu-form" method="dialog">
+      <h3>店・メニューを登録</h3>
+      <label>店（新しい店は名前を入力）<input name="venue" list="venue-options" required autocomplete="off"></label>
+      <datalist id="venue-options"></datalist>
+      <label>メニュー名<input name="menu" required placeholder="例：醤油ラーメン"></label>
+      <label>カテゴリ（栄養の目安に使います）<select name="category"></select></label>
+      <div class="row">
+        <button value="cancel" formnovalidate>やめる</button>
+        <button value="save" class="primary grow">登録</button>
       </div>
     </form>
   </dialog>
