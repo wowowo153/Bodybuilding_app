@@ -66,3 +66,21 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .qty-row input { width: 7em; }
 .qty-row span { color: var(--fg); }
 #tab-meal input[type=search], #tab-foods input[type=search] { margin-bottom: .4em; }
+.tabbar button { font-size: .9em; }
+.day-row button { padding: .55em 1em; }
+.nbar { margin: .9em 0; }
+.nbar-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5em; font-size: .9em; }
+.nbar-head b { font-size: 1.05em; }
+.nbar-track { position: relative; height: .8em; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); margin: .3em 0 .2em; overflow: hidden; }
+.nbar-band { position: absolute; top: 0; bottom: 0; background: rgba(31,111,92,.18); border-left: 2px solid var(--accent); border-right: 2px solid var(--accent); }
+.nbar-fill { position: absolute; top: 25%; bottom: 25%; left: 0; border-radius: 3px; background: var(--sub); }
+.nbar.ok .nbar-fill { background: var(--accent); }
+.nbar.low .nbar-fill { background: #c9a227; }
+.nbar.high .nbar-fill { background: var(--danger); }
+.nbar-note { font-size: .8em; color: var(--sub); }
+.nbar.low .nbar-verdict { color: #9a7a00; } .nbar.high .nbar-verdict { color: var(--danger); } .nbar.ok .nbar-verdict { color: var(--accent); }
+@media (prefers-color-scheme: dark) { .nbar.low .nbar-verdict { color: #e0c050; } }
+.basis { font-size: .85em; color: var(--sub); margin: 0; padding-left: 1.2em; }
+.basis li { margin: .2em 0; }
+.hist-goal { font-size: .8em; margin: 0 0 .4em; color: var(--sub); }
+.hist-goal .low { color: #9a7a00; } .hist-goal .high { color: var(--danger); } .hist-goal .ok { color: var(--accent); }

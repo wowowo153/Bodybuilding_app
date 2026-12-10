@@ -2,6 +2,7 @@
 // 接続先は config.js（GitHub Actions が Secrets から生成）で設定する。
 // ブラウザに置くのは Supabase の publishable キーだけ。データは RLS で守られる。
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm";
+import { calcTargets, compare, ACTIVITY_LABEL, GOAL_LABEL } from "./targets.js";
 
 const cfg = window.APP_CONFIG || {};
 const $ = (s, el = document) => el.querySelector(s);
@@ -80,6 +81,7 @@ $(".tabbar").addEventListener("click", (e) => {
   $$(".tab").forEach((s) => (s.hidden = s.id !== "tab-" + b.dataset.tab));
   if (b.dataset.tab === "history") loadHistory();
   if (b.dataset.tab === "body") loadBody();
+  if (b.dataset.tab === "nutrition") loadNutrition();
   if (b.dataset.tab === "foods") { renderFoodProducts(); renderFoodMenus(); }
 });
 bindChips($("#tier-seg"), ({ tier }) => {
@@ -722,6 +724,7 @@ async function loadHistory() {
     sb.from("v_intake_nutrients").select("id,eaten_at,local_day,tier,label,quantity,kcal,salt_eq_g,protein_g").gte("eaten_at", since).order("eaten_at", { ascending: false }),
     sb.from("v_daily_intake").select("*").order("local_day", { ascending: false }).limit(15),
     sb.from("v_daily_body").select("*").order("local_day", { ascending: false }).limit(15),
+    loadProfileAndWeights().catch(() => null),
   ]);
   const err = ev.error || days.error || body.error;
   if (err) return fail(err);
@@ -739,6 +742,7 @@ async function loadHistory() {
       <p class="totals">${r1(d.kcal)} kcal ・ P ${r1(d.protein_g)}g ・ 塩 ${r1(d.salt_eq_g)}g
         ${b.weight_kg_first ? ` ・ 体重 ${r1(b.weight_kg_first)}kg` : ""}
         ${b.bp_sys_avg ? ` ・ 血圧 ${Math.round(b.bp_sys_avg)}/${Math.round(b.bp_dia_avg)}` : ""}</p>
+      ${d.events ? historyGoalLine(day, d) : ""}
       <ul class="list">${groups.get(day).map((e) => `<li data-id="${e.id}">
         <span class="tier tier-${e.tier}">${e.tier}</span>
         <span class="grow">${esc(e.label || "（不明）")}${e.quantity != 1 ? " ×" + r1(e.quantity) : ""}
@@ -752,6 +756,172 @@ $("#history").addEventListener("click", async (e) => {
   if (!li || !confirm("この記録を削除しますか？")) return;
   const { error } = await sb.from("intake_events").delete().eq("id", li.dataset.id);
   if (error) fail(error); else { loadHistory(); loadQuickLists(); }
+});
+
+// ================================================================ 栄養バランス（目標との過不足）
+// 目標は保存せず、プロフィールとその日の体重から毎回計算する（計算式は targets.js）
+let profile = null, weights = [];   // weights: [{ day, kg }]（古い順）
+const localDayStr = (date = new Date()) => {
+  const d = new Date(date.getTime() - DAY_START_HOUR * 3600e3);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+async function loadProfileAndWeights() {
+  const [p, w] = await Promise.all([
+    sb.from("profiles").select("*").maybeSingle(),
+    sb.from("v_daily_body").select("local_day,weight_kg_first").not("weight_kg_first", "is", null).order("local_day"),
+  ]);
+  if (p.error) throw p.error;
+  if (w.error) throw w.error;
+  profile = p.data;
+  weights = w.data.map((x) => ({ day: x.local_day, kg: +x.weight_kg_first }));
+}
+// その日以前で最新の体重 → なければプロフィールの仮の値 → なければ最初の記録
+function weightFor(day) {
+  let hit = null;
+  for (const w of weights) if (w.day <= day) hit = w;
+  if (hit) return { kg: hit.kg, from: `${hit.day.slice(5).replace("-", "/")} の記録` };
+  if (profile?.weight_kg) return { kg: +profile.weight_kg, from: "あなたの情報に入れた体重" };
+  if (weights.length) return { kg: weights[0].kg, from: `${weights[0].day.slice(5).replace("-", "/")} の記録（最初の記録）` };
+  return null;
+}
+function targetsFor(day) {
+  if (!profile) return null;
+  const w = weightFor(day);
+  if (!w) return null;
+  return { t: calcTargets(profile, w.kg, new Date(day + "T12:00:00")), w };
+}
+
+const NUTRIENTS = [
+  { key: "kcal", intake: "kcal", name: "エネルギー", unit: "kcal", digits: 0 },
+  { key: "protein", intake: "protein_g", name: "たんぱく質（P）", unit: "g" },
+  { key: "fat", intake: "fat_g", name: "脂質（F）", unit: "g" },
+  { key: "carb", intake: "carb_g", name: "炭水化物（C）", unit: "g" },
+  { key: "salt", intake: "salt_eq_g", name: "食塩相当量", unit: "g" },
+];
+const fmtN = (x, digits = 1) => (x == null ? "–" : (Math.round(x * 10 ** digits) / 10 ** digits).toLocaleString("ja-JP"));
+function rangeText(r, n) {
+  if (r.min == null) return `${fmtN(r.max, n.digits)}${n.unit}未満`;
+  if (n.key === "kcal") return `${fmtN(r.target, 0)}${n.unit}`;
+  return `${fmtN(r.min, n.digits ?? 0)}〜${fmtN(r.max, n.digits ?? 0)}${n.unit}`;
+}
+function verdictText(c, n) {
+  const amt = `${fmtN(Math.abs(c.diff), n.digits ?? 1)}${n.unit}`;
+  if (c.status === "low") return `あと ${amt} 不足`;
+  if (c.status === "high") return n.key === "salt" ? `${amt} 超過` : `${amt} 多い`;
+  return n.key === "salt" ? "目標内" : "目標の範囲内";
+}
+function nutrientBar(n, intake, r) {
+  const c = compare(intake, r);
+  const top = Math.max(r.max ?? r.target, intake || 0) * 1.15 || 1;
+  const pct = (x) => `${Math.min(100, (x / top) * 100)}%`;
+  const band = r.min == null
+    ? `left:0;width:${pct(r.max)};border-left:none`
+    : `left:${pct(r.min)};width:calc(${pct(r.max)} - ${pct(r.min)})`;
+  return `<div class="nbar ${c.status}">
+    <div class="nbar-head"><span>${n.name}</span><span class="nbar-verdict">${verdictText(c, n)}</span></div>
+    <div class="nbar-track"><div class="nbar-band" style="${band}"></div><div class="nbar-fill" style="width:${pct(intake || 0)}"></div></div>
+    <div class="nbar-note"><b>${fmtN(intake || 0, n.digits ?? 1)}</b>${n.unit} ／ 目標 ${rangeText(r, n)}</div>
+  </div>`;
+}
+function pfcRatio(p, f, c) {
+  const kp = (p || 0) * 4, kf = (f || 0) * 9, kc = (c || 0) * 4, sum = kp + kf + kc;
+  if (!sum) return null;
+  return [kp, kf, kc].map((x) => Math.round((x / sum) * 100));
+}
+
+async function loadNutrition() {
+  const dayInput = $("#n-day");
+  if (!dayInput.value) dayInput.value = localDayStr();
+  const day = dayInput.value;
+  try {
+    const [, intake] = await Promise.all([
+      loadProfileAndWeights(),
+      sb.from("v_daily_intake").select("*").eq("local_day", day).maybeSingle(),
+    ]);
+    if (intake.error) throw intake.error;
+    fillProfileForm();
+    renderNutrition(day, intake.data || {});
+  } catch (e) { fail(e); }
+}
+function renderNutrition(day, d) {
+  const tw = targetsFor(day);
+  if (!tw) {
+    $("#n-summary").innerHTML = `<p>下の「あなたの情報」を入れると、目標のカロリー・PFC・食塩と、食事の過不足がここに出ます。</p>` +
+      (profile ? `<p class="sub">体重の記録がありません。「体重・血圧」タブで記録するか、下に体重を入れてください。</p>` : "");
+    $("#n-basis-card").hidden = true;
+    return;
+  }
+  const { t, w } = tw;
+  const est = (d.kcal_b || 0) + (d.kcal_c || 0);
+  const ratio = pfcRatio(d.protein_g, d.fat_g, d.carb_g);
+  const tRatio = pfcRatio(t.protein.target, t.fat.target, t.carb.target);
+  $("#n-summary").innerHTML =
+    (d.events ? "" : `<p class="sub">この日の食事の記録はまだありません。</p>`) +
+    NUTRIENTS.map((n) => nutrientBar(n, d[n.intake], t[n.key])).join("") +
+    (ratio ? `<p class="sub">PFCの比率（エネルギー比）：この日 P${ratio[0]}:F${ratio[1]}:C${ratio[2]} ／ 目標の目安 P${tRatio[0]}:F${tRatio[1]}:C${tRatio[2]}</p>` : "") +
+    (est > 0 ? `<p class="sub">外食（B）・家の食事（C）の ${fmtN(est, 0)}kcal は代表値による目安（補正前）です。</p>` : "") +
+    `<p class="sub">1日は午前4時区切りです。帯が目標の範囲、線がこの日の合計です。</p>`;
+  $("#n-basis-card").hidden = false;
+  $("#n-basis").innerHTML = `<ul class="basis">
+    <li>${t.age}歳・${profile.sex === "male" ? "男性" : "女性"}・身長 ${fmtN(+profile.height_cm)}cm・体重 ${fmtN(w.kg)}kg（${esc(w.from)}）</li>
+    <li>基礎代謝量 ${fmtN(t.bmr, 0)}kcal（国立健康・栄養研究所の式）</li>
+    <li>× 活動量「${esc(ACTIVITY_LABEL[profile.activity_level])}」${t.pal.toFixed(2)} ＝ 消費の目安 ${fmtN(t.tdee, 0)}kcal</li>
+    <li>目標「${esc(GOAL_LABEL[profile.goal])}」→ 目標エネルギー ${fmtN(t.kcal.target, 0)}kcal（±5%を範囲内とします）</li>
+    <li>${profile.pfc_mode === "bodymake"
+      ? "たんぱく質は体重×1.6〜2.2g、脂質はエネルギーの20〜30%、炭水化物は残り"
+      : `たんぱく質はエネルギーの${t.age < 50 ? 13 : t.age < 65 ? 14 : 15}〜20%、脂質20〜30%、炭水化物50〜65%（食事摂取基準2025年版）`}</li>
+    <li>食塩相当量 ${t.salt.max}g未満（${profile.salt_mode === "bp" ? "高血圧の重症化予防の量" : "食事摂取基準2025年版の目標量"}）</li>
+  </ul>`;
+}
+function historyGoalLine(day, d) {
+  const tw = targetsFor(day);
+  if (!tw) return "";
+  const parts = NUTRIENTS.map((n) => {
+    const c = compare(d[n.intake], tw.t[n.key]);
+    const short = { kcal: "kcal", protein: "P", fat: "F", carb: "C", salt: "塩" }[n.key];
+    const mark = c.status === "ok" ? "○" : `${c.diff > 0 ? "+" : "−"}${fmtN(Math.abs(c.diff), n.digits ?? 0)}`;
+    return `<span class="${c.status}">${short} ${mark}</span>`;
+  });
+  return `<p class="hist-goal">目標比 ${parts.join(" ・ ")}</p>`;
+}
+
+$("#n-day").addEventListener("change", loadNutrition);
+for (const [id, delta] of [["#n-prev", -1], ["#n-next", 1]]) {
+  $(id).onclick = () => {
+    const d = new Date(($("#n-day").value || localDayStr()) + "T12:00:00");
+    d.setDate(d.getDate() + delta);
+    $("#n-day").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    loadNutrition();
+  };
+}
+bindChips($("#p-sex"));
+function fillProfileForm() {
+  if (!profile) return;
+  const f = $("#profile-form");
+  for (const k of ["birth_date", "height_cm", "weight_kg", "activity_level", "goal", "pfc_mode", "salt_mode"]) f[k].value = profile[k] ?? "";
+  $$("#p-sex button").forEach((b) => b.classList.toggle("on", b.dataset.v === profile.sex));
+}
+$("#profile-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (!f.reportValidity()) return;
+  const row = {
+    sex: chipValue($("#p-sex")).v,
+    birth_date: f.birth_date.value,
+    height_cm: parseFloat(f.height_cm.value),
+    weight_kg: f.weight_kg.value === "" ? null : parseFloat(f.weight_kg.value),
+    activity_level: f.activity_level.value,
+    goal: f.goal.value,
+    pfc_mode: f.pfc_mode.value,
+    salt_mode: f.salt_mode.value,
+  };
+  try {
+    const { data: u } = await sb.auth.getUser();
+    const { error } = await sb.from("profiles").upsert({ user_id: u.user.id, ...row });
+    if (error) throw error;
+    toast("保存しました");
+    loadNutrition();
+  } catch (err) { fail(err); }
 });
 
 // ダイアログ内で Enter を押したとき「やめる」扱いで閉じないようにする（記録ダイアログは記録する）
