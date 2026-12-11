@@ -1,0 +1,252 @@
+/**
+ * lookup-jan: JAN コードから商品名と栄養成分を Web で調べて JSON で返す。
+ * 外部DB（Open Food Facts）で見つからなかったときだけ PWA から呼ぶ。保存はしない
+ * （AIの読み取りミスに備え、画面で確認・修正してから PWA が市販品（区分A）として登録する）。
+ *
+ * 呼び出し元: PWA（ログイン済みユーザーのみ）
+ *   POST { "jan": "4901234567894" }
+ *   → { "found": true|false, "name", "brand", "serving_amount", "serving_unit", "kcal", "protein_g", "fat_g",
+ *       "carb_g", "salt_eq_g", "source_url", "source_title", "confidence", "notes", "sources": [...], "model" }
+ *
+ * 調べ方: 軽量モデル（low）に Google 検索（＋読めるならページの中身＝URL context）を使わせ、
+ *   メーカー公式 → 小売・通販の商品ページ の順で栄養成分表示を探させる。
+ *   機械的な取得を規約で禁じているサイト（DENY_HOSTS）は使わせず、出典がそこなら値を捨てる。
+ * シークレット: GEMINI_API_KEY, MODEL_SERVICE_URL, MODEL_SERVICE_TOKEN
+ */
+import { getModel, reportFailure } from "../_shared/gemini_models.ts";
+
+const MODEL_KIND = "low";
+
+// 利用規約で自動取得（スクレイピング・データ収集）を禁じているサイト。出典に使わない。
+const DENY_HOSTS = [
+  "amazon.co.jp", "amazon.com", "rakuten.co.jp", "rakuten.ne.jp", "shopping.yahoo.co.jp", "store.shopping.yahoo.co.jp",
+  "paypaymall.yahoo.co.jp", "lohaco.yahoo.co.jp", "kakaku.com", "mercari.com", "jp.mercari.com", "auctions.yahoo.co.jp",
+];
+const isDenied = (url: string | null) => {
+  if (!url) return false;
+  try {
+    const h = new URL(url).hostname.toLowerCase();
+    return DENY_HOSTS.some((d) => h === d || h.endsWith("." + d));
+  } catch {
+    return false;
+  }
+};
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+const SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    found: { type: "BOOLEAN" },
+    jan_on_page: { type: "STRING", nullable: true },
+    name: { type: "STRING", nullable: true },
+    brand: { type: "STRING", nullable: true },
+    serving_amount: { type: "NUMBER", nullable: true },
+    serving_unit: { type: "STRING", nullable: true },
+    kcal: { type: "NUMBER", nullable: true },
+    protein_g: { type: "NUMBER", nullable: true },
+    fat_g: { type: "NUMBER", nullable: true },
+    carb_g: { type: "NUMBER", nullable: true },
+    salt_eq_g: { type: "NUMBER", nullable: true },
+    sodium_mg: { type: "NUMBER", nullable: true },
+    source_url: { type: "STRING", nullable: true },
+    source_title: { type: "STRING", nullable: true },
+    confidence: { type: "NUMBER" },
+    notes: { type: "STRING", nullable: true },
+  },
+  required: ["found", "confidence"],
+};
+
+function buildPrompt(jan: string, withSchema: boolean) {
+  return `JANコード ${jan} の日本の食品について、商品名・メーカーと「栄養成分表示」の値を Web で調べてください。
+
+## 調べ方
+1. Google 検索で「${jan}」を検索し、このJANコードの商品を特定する。JANコードが一致することをページ上で確かめる。
+2. 栄養成分は次の順で探す。
+   a. メーカーの公式サイト（商品ページ・栄養成分一覧）
+   b. スーパー・ドラッグストア・コンビニなど小売の公式ネットスーパー／商品ページ
+   c. それ以外の、商品情報を載せているページ
+3. 次のサイトは使わない（利用規約で自動取得が禁止されている）:
+   ${DENY_HOSTS.join(", ")}
+4. 見つけたページに書かれている表示の値をそのまま使う。推測や一般的な値で埋めない。
+   見つからない項目は null。商品自体が特定できない、または栄養成分が見つからないときは found=false。
+   JANコードが一致する確証がない（似た商品名だけで判断した）ときも found=false にするか、confidence を低くして notes に書く。
+
+## 出力のきまり
+- serving_amount / serving_unit: 値が何あたりか。「100g当たり」→ 100 と "g"、「1個（50g）当たり」→ 1 と "個（50g）"、「1本（500ml）当たり」→ 1 と "本（500ml）"。
+- kcal（エネルギー）、protein_g（たんぱく質）、fat_g（脂質）、carb_g（炭水化物）、salt_eq_g（食塩相当量）。
+- 食塩相当量がなくナトリウムだけなら salt_eq_g=null、sodium_mg にナトリウム（mg）。
+- jan_on_page: ページ上で確認できたJANコード（確認できなければ null）。
+- source_url: 栄養成分を読んだページのURL（検索結果のリダイレクトURLではなく、元のページのURL）。source_title: そのページの名前。
+- confidence: 0〜1（このJANの商品の値として正しい自信）。
+- notes: 気になる点（容量違いの商品がある、表示が「1食分」など）を短く。
+${withSchema ? "" : `
+次の形の JSON だけを出力する（前後に説明や \`\`\` を付けない）。
+{"found":true,"jan_on_page":"${jan}","name":"","brand":"","serving_amount":100,"serving_unit":"g","kcal":0,"protein_g":0,"fat_g":0,
+"carb_g":0,"salt_eq_g":0,"sodium_mg":null,"source_url":"https://...","source_title":"","confidence":0.8,"notes":null}`}`;
+}
+
+/** ログイン中のユーザーか確かめる（Supabase Auth に問い合わせる） */
+async function verifyUser(req: Request): Promise<boolean> {
+  const auth = req.headers.get("Authorization");
+  const apikey = req.headers.get("apikey");
+  if (!auth?.startsWith("Bearer ") || !apikey) return false;
+  const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/auth/v1/user`, { headers: { Authorization: auth, apikey } });
+  return res.ok;
+}
+
+/** JAN（EAN-8 / EAN-13 / UPC-A 12桁 / GTIN-14）のチェックデジットを確かめる */
+export function validJan(code: string): boolean {
+  if (!/^(\d{8}|\d{12,14})$/.test(code)) return false;
+  const d = code.split("").map(Number);
+  const check = d.pop()!;
+  const sum = d.reverse().reduce((s, n, i) => s + n * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
+
+async function callGemini(model: string, prompt: string, opts: { urlContext: boolean; schema: boolean }) {
+  const generationConfig: Record<string, unknown> = { temperature: 0 };
+  if (opts.schema) Object.assign(generationConfig, { responseMimeType: "application/json", responseSchema: SCHEMA });
+  const tools: Record<string, unknown>[] = [{ google_search: {} }];
+  if (opts.urlContext) tools.push({ url_context: {} });
+  return await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": Deno.env.get("GEMINI_API_KEY") ?? "" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], tools, generationConfig }),
+  });
+}
+
+function extractJson(text: string): Record<string, unknown> {
+  try {
+    return JSON.parse(text);
+  } catch { /* 下で取り出す */ }
+  const s = text.indexOf("{"), e = text.lastIndexOf("}");
+  if (s < 0 || e <= s) throw new Error("JSONがありません");
+  return JSON.parse(text.slice(s, e + 1));
+}
+
+const num = (v: unknown) => {
+  const n = typeof v === "string" ? parseFloat(v) : v;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.round(n * 10) / 10 : null;
+};
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const httpUrl = (v: unknown) => {
+  const s = str(v);
+  return s && /^https?:\/\//.test(s) ? s : null;
+};
+
+/** AIの出力を検証して整える */
+export function sanitize(jan: string, x: Record<string, unknown>, readUrls: string[]) {
+  const warnings: string[] = [];
+  const out = {
+    found: x.found === true,
+    name: str(x.name),
+    brand: str(x.brand),
+    serving_amount: num(x.serving_amount),
+    serving_unit: str(x.serving_unit),
+    kcal: num(x.kcal), protein_g: num(x.protein_g), fat_g: num(x.fat_g), carb_g: num(x.carb_g),
+    salt_eq_g: num(x.salt_eq_g),
+    source_url: httpUrl(x.source_url),
+    source_title: str(x.source_title),
+    confidence: typeof x.confidence === "number" ? Math.min(1, Math.max(0, x.confidence)) : 0,
+    notes: str(x.notes),
+    warnings,
+  };
+  // ナトリウムだけのときは食塩相当量に換算（mg × 2.54 / 1000）
+  const sodium = num(x.sodium_mg);
+  if (out.salt_eq_g == null && sodium != null) {
+    out.salt_eq_g = Math.round(sodium * 2.54 / 100) / 10;
+    warnings.push("ナトリウムから食塩相当量を換算しました");
+  }
+  if (isDenied(out.source_url)) {
+    // 使わないよう指示したサイトから読んだ値は捨てる
+    return { ...out, found: false, kcal: null, protein_g: null, fat_g: null, carb_g: null, salt_eq_g: null,
+      serving_amount: null, serving_unit: null, source_url: null, source_title: null,
+      warnings: ["出典が自動取得禁止のサイトだったため、値を使いませんでした"] };
+  }
+  const janOnPage = str(x.jan_on_page)?.replace(/\D/g, "") ?? null;
+  if (janOnPage && janOnPage !== jan) {
+    out.confidence = Math.min(out.confidence, 0.3);
+    warnings.push(`ページ上のJAN（${janOnPage}）が一致しません`);
+  } else if (!janOnPage) {
+    warnings.push("ページ上でJANの一致を確認できていません");
+  }
+  if (out.source_url && readUrls.length && !readUrls.includes(out.source_url)) {
+    warnings.push("出典URLは実際に読んだページと一致しないかもしれません");
+  }
+  const hasValues = out.kcal != null || out.protein_g != null || out.fat_g != null || out.carb_g != null;
+  if (!out.name || !hasValues) out.found = false;
+  // 値の大きな食い違い（Atwater: P4・F9・C4 kcal/g）を知らせる
+  if (out.kcal && out.protein_g != null && out.fat_g != null && out.carb_g != null) {
+    const est = out.protein_g * 4 + out.fat_g * 9 + out.carb_g * 4;
+    if (Math.abs(est - out.kcal) > Math.max(20, out.kcal * 0.25)) {
+      warnings.push(`エネルギーとPFCの値が合いません（PFCから計算すると約${Math.round(est)}kcal）`);
+    }
+  }
+  return out;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ error: "POST only" }, 405);
+  if (!(await verifyUser(req))) return json({ error: "ログインが必要です" }, 401);
+
+  let jan: string;
+  try {
+    ({ jan } = await req.json());
+  } catch {
+    return json({ error: "JSONを読めません" }, 400);
+  }
+  jan = String(jan ?? "").replace(/\D/g, "");
+  // 8桁は UPC-E（チェックデジットの計算が異なる）のこともあるので桁数だけ確かめる
+  if (!(validJan(jan) || /^\d{8}$/.test(jan))) return json({ error: "JANコードが正しくありません（桁数かチェックデジットが違います）" }, 400);
+
+  // ページの中身（URL context）＋ JSON 形式の指定を、使える組み合わせから順に試す。
+  const attempts = [
+    { urlContext: true, schema: true },
+    { urlContext: true, schema: false },
+    { urlContext: false, schema: false },
+  ];
+  let model = await getModel(MODEL_KIND);
+  let res: Response | null = null;
+  for (const opts of attempts) {
+    const prompt = buildPrompt(jan, opts.schema);
+    res = await callGemini(model, prompt, opts);
+    if (res.status === 404) {
+      model = await reportFailure(model, MODEL_KIND);
+      res = await callGemini(model, prompt, opts);
+    }
+    if (res.ok) break;
+    const body = await res.text();
+    console.warn("Gemini error", res.status, JSON.stringify(opts), body.slice(0, 500));
+    if (res.status !== 400) break; // 400（組み合わせ非対応など）のときだけ次を試す
+  }
+  if (!res?.ok) return json({ error: `検索に失敗しました（Gemini ${res?.status}）` }, 502);
+
+  const data = await res.json();
+  const cand = data?.candidates?.[0];
+  const textOut = (cand?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
+  let out: Record<string, unknown>;
+  try {
+    out = extractJson(textOut);
+  } catch {
+    console.error("unparsable", textOut.slice(0, 1000));
+    return json({ found: false, warnings: ["検索結果を読めませんでした"], sources: [], model });
+  }
+  const readUrls: string[] = (cand?.urlContextMetadata?.urlMetadata ?? cand?.url_context_metadata?.url_metadata ?? [])
+    .filter((m: { urlRetrievalStatus?: string }) => !m.urlRetrievalStatus || m.urlRetrievalStatus.endsWith("SUCCESS"))
+    .map((m: { retrievedUrl?: string; retrieved_url?: string }) => m.retrievedUrl ?? m.retrieved_url)
+    .filter(Boolean);
+  const sources = (cand?.groundingMetadata?.groundingChunks ?? [])
+    .map((g: { web?: { uri?: string; title?: string } }) => g.web)
+    .filter((w: { uri?: string } | undefined) => w?.uri)
+    .map((w: { uri: string; title?: string }) => ({ uri: w.uri, title: w.title ?? null }));
+
+  return json({ ...sanitize(jan, out, readUrls), sources, model });
+});

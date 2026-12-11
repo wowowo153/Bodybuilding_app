@@ -11,7 +11,9 @@
     // 栄養成分表示の読み取り。ログイン中のユーザーのトークンがないと呼べない（関数の中でも確認している）
     "read-label": { "verify_jwt": true },
     // 食べた内容の文章を品目・量・栄養値に分ける（保存はしない。画面で確認してから保存する）
-    "parse-meal": { "verify_jwt": true }
+    "parse-meal": { "verify_jwt": true },
+    // JAN コードで栄養成分を Web で調べる（外部DBに無いときだけ。保存はしない）
+    "lookup-jan": { "verify_jwt": true }
   },
 
   "api": {
