@@ -668,7 +668,7 @@ $("#b-save").onclick = async () => {
 let dishClasses = [], classFactors = new Map();
 const CLASS_COLS = "id,name,aliases,kind,tier,venue,parent_id,category_id,unit_label,kcal,protein_g,fat_g,carb_g,salt_eq_g,estimate_source,archived,raw,updated_at";
 const KIND_LABEL = { home: "家庭料理", chain: "チェーン店", restaurant: "外食", packaged: "市販品", other: "その他" };
-const SOURCE_LABEL = { official: "公式値", ai: "AI推定", manual: "手直し", product: "登録済みの商品", class: "登録済みの料理" };
+const SOURCE_LABEL = { web_official: "公式値", official: "公式値", ai: "AI推定", manual: "手直し", product: "登録済みの商品", class: "登録済みの料理" };
 const FACTOR_LABEL = { own: "このクラス", parent: "分離元から引継ぎ", category: "分類から引継ぎ", tier: "B/C全体から引継ぎ" };
 const NUTRI_KEYS = ["kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g"];
 const NUTRI_NAME = { kcal: "エネルギー kcal", protein_g: "たんぱく質 g", fat_g: "脂質 g", carb_g: "炭水化物 g", salt_eq_g: "食塩相当量 g" };
@@ -721,7 +721,10 @@ $("#t-parse").onclick = async () => {
       ...it,
       ai: { ...it },               // AIが返した元の値（保存時に raw へ残す）
       include: true,
-      target: it.match_type !== "none" && it.match_id ? `${it.match_type}:${it.match_id}` : "new",
+      // 登録済みに当たればそれ。公式の栄養成分（チェーン店・市販品）は確定値なので市販品（A）として登録、
+      // それ以外（家庭料理など推定値）は料理クラスとして登録する
+      target: it.match_type !== "none" && it.match_id ? `${it.match_type}:${it.match_id}`
+        : it.basis === "official" || it.kind === "packaged" ? "newproduct" : "new",
       edited: false,               // 栄養値を人が直したか
     }));
     status.textContent = tItems.length
@@ -742,7 +745,8 @@ function targetOptions(it) {
   const add = (v, l) => { if (!opts.some((o) => o.v === v)) opts.push({ v, l }); };
   if (it.match_type === "class" && classById(it.match_id)) add(`class:${it.match_id}`, `登録済みの料理：${classLabel(classById(it.match_id))}`);
   if (it.match_type === "product" && productCache.get(it.match_id)) add(`product:${it.match_id}`, `登録済みの商品：${productCache.get(it.match_id).name}`);
-  add("new", "新しい料理クラスとして登録");
+  const newOpts = [["newproduct", "市販品（A）として商品を登録（公式値・確定値）"], ["new", "料理クラスとして登録（推定値・補正の対象）"]];
+  (it.target === "new" ? newOpts.reverse() : newOpts).forEach(([v, l]) => add(v, l));
   const similar = (s) => { const m = norm(s); return m && n && (m.includes(n) || n.includes(m)); };
   dishClasses.filter((c) => !c.archived && (similar(c.name) || (c.aliases || []).some(similar))).slice(0, 10)
     .forEach((c) => add(`class:${c.id}`, `登録済みの料理：${classLabel(c)}`));
@@ -765,17 +769,20 @@ function tValues(it) {
     const p = productCache.get(id);
     return { values: p, unit: servingText(p), source: "product", readonly: true };
   }
-  return { values: it, unit: it.unit_label, source: it.edited ? "manual" : it.basis === "official" ? "official" : "ai", readonly: false };
+  return { values: it, unit: it.unit_label, source: it.edited ? "manual" : it.basis === "official" ? "official" : "ai", readonly: false,
+    asProduct: it.target === "newproduct" };
 }
 function tItemHtml(it, i) {
   const v = tValues(it);
   const isNew = !v.readonly;
+  const tier = v.asProduct || v.source === "product" ? "A" : classById(it.target.split(":")[1])?.tier || tierOfKind(it.kind);
   const conf = it.confidence != null ? ` ・ 自信度 ${Math.round(it.confidence * 100)}%` : "";
   const src = it.source_url ? ` ・ <a href="${esc(it.source_url)}" target="_blank" rel="noopener">出典</a>` : "";
   return `<div class="card t-item${it.include ? "" : " off"}" data-i="${i}">
     <div class="t-head">
       <input type="checkbox" data-f="include" ${it.include ? "checked" : ""} aria-label="記録する">
       <input data-f="name" value="${esc(it.name)}" class="grow" ${isNew ? "" : "disabled"}>
+      <span class="tier tier-${tier}">${tier}</span>
       <span class="badge b-${v.source}">${esc(SOURCE_LABEL[v.source])}</span>
     </div>
     ${it.said && it.said !== it.name ? `<span class="sub">「${esc(it.said)}」</span>` : ""}
@@ -784,9 +791,9 @@ function tItemHtml(it, i) {
     ${isNew ? `<div class="nutri-grid">
       <label>種類<select data-f="kind">${Object.entries(KIND_LABEL).map(([k, l]) =>
         `<option value="${k}" ${k === it.kind ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <label>店名<input data-f="venue" value="${esc(it.venue || "")}" placeholder="${it.kind === "home" ? "（家）" : ""}"></label>
+      <label>${v.asProduct ? "店名・メーカー" : "店名"}<input data-f="venue" value="${esc(it.venue || "")}" placeholder="${it.kind === "home" ? "（家）" : ""}"></label>
     </div>
-    <label>分類<select data-f="category_id">${categoryOptions(tierOfKind(it.kind), it.category_id)}</select></label>` : ""}
+    ${v.asProduct ? "" : `<label>分類<select data-f="category_id">${categoryOptions(tierOfKind(it.kind), it.category_id)}</select></label>`}` : ""}
     <div class="qty-row t-qty">
       <span>量</span><input data-f="quantity" type="number" step="any" min="0.05" inputmode="decimal" value="${+it.quantity}">
       <span>×</span>${isNew ? `<input data-f="unit_label" value="${esc(it.unit_label)}" class="grow">` : `<span>${esc(v.unit)}</span>`}
@@ -849,7 +856,7 @@ $("#t-save").onclick = async () => {
     if (it.target === "new" && !String(it.name).trim()) return toast("名前のない品目があります");
   }
   const eaten_at = inputToIso($("#meal-time").value);
-  const eventIds = [], createdClasses = [];
+  const eventIds = [], createdClasses = [], createdProducts = [];
   $("#t-save").disabled = true;
   try {
     for (const it of items) {
@@ -861,6 +868,22 @@ $("#t-save").onclick = async () => {
       let row;
       if (type === "product") {
         row = { tier: "A", product_id: id, quantity: it.quantity, eaten_at, raw };
+      } else if (type === "newproduct") {
+        // 公式の栄養成分 → 市販品（区分A）の商品マスタに登録。「1個」「1本（200ml）」は数値と単位に分ける
+        const unitLabel = String(it.unit_label || "1個").trim();
+        const sp = splitServing(unitLabel) || { amount: 1, unit: unitLabel };
+        const { data: prod, error } = await sb.from("products").insert({
+          name: String(it.name).trim(), brand: it.venue?.trim() || null,
+          serving_amount: sp.amount, serving_unit: sp.unit || unitLabel, serving: `${sp.amount}${sp.unit}当たり`,
+          ...Object.fromEntries(NUTRI_KEYS.map((k) => [k, it[k] === "" ? null : it[k]])),
+          source: it.basis === "official" && !it.edited ? "web_official" : "manual",
+          verified: true, // 確認画面で人が確認した
+          raw: { ai: it.ai, text: tMeta.text, model: tMeta.model, sources: it.source_url ? [{ uri: it.source_url }] : tMeta.sources },
+        }).select(PRODUCT_COLS).single();
+        if (error) throw error;
+        createdProducts.push(prod.id);
+        productCache.set(prod.id, prod);
+        row = { tier: "A", product_id: prod.id, quantity: it.quantity, eaten_at, raw };
       } else {
         let cls = type === "class" ? classById(id) : null;
         if (!cls) {
@@ -900,6 +923,7 @@ $("#t-save").onclick = async () => {
     // 途中で失敗したら、入れた分を戻す
     if (eventIds.length) await sb.from("intake_events").delete().in("id", eventIds);
     if (createdClasses.length) await sb.from("dish_classes").delete().in("id", createdClasses);
+    if (createdProducts.length) await sb.from("products").delete().in("id", createdProducts);
     dishClasses = dishClasses.filter((c) => !createdClasses.includes(c.id));
     $("#t-save").disabled = false;
     return fail(e);
@@ -908,7 +932,9 @@ $("#t-save").onclick = async () => {
     const { error } = await sb.from("intake_events").delete().in("id", eventIds);
     if (error) return fail(error);
     if (createdClasses.length) await sb.from("dish_classes").delete().in("id", createdClasses);
+    if (createdProducts.length) await sb.from("products").delete().in("id", createdProducts);
     toast("取り消しました");
+    loadProducts().catch(fail);
     loadQuickLists();
     loadDishClasses().catch(fail);
   };
@@ -919,6 +945,7 @@ $("#t-save").onclick = async () => {
   renderTItems();
   loadQuickLists();
   loadDishClasses().catch(fail);
+  if (createdProducts.length) loadProducts().catch(fail);
 };
 
 // ---- 食品タブ：料理クラスの一覧・編集・分離
@@ -982,6 +1009,7 @@ $("#class-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const action = e.submitter?.value, c = editingClass;
   if (action === "split") { $("#class-dialog").close(); return openSplitDialog(c); }
+  if (action === "to-product") return moveClassToProduct(c);
   if (action !== "save") return $("#class-dialog").close();
   const f = e.target;
   if (!f.reportValidity()) return;
@@ -1002,6 +1030,16 @@ $("#class-form").addEventListener("submit", async (e) => {
   toast(`${row.name} を保存しました`);
   loadDishClasses().catch(fail);
 });
+
+// 料理クラスを市販品（区分A）に移す（公式の栄養成分なのに料理クラスに入ってしまったもの向け）
+async function moveClassToProduct(c) {
+  if (!confirm(`「${classLabel(c)}」を市販品（A）に移しますか？\nこのクラスの記録もすべて市販品の記録に付け替わり、料理クラスは削除されます。`)) return;
+  const { error } = await sb.rpc("dish_class_to_product", { p_class: c.id });
+  if (error) return fail(error);
+  $("#class-dialog").close();
+  toast(`${c.name} を市販品に移しました`);
+  await Promise.all([loadProducts(), loadDishClasses(), loadQuickLists()]).catch(fail);
+}
 
 async function openSplitDialog(c) {
   editingClass = c;

@@ -96,3 +96,4 @@ label.check input { width: auto; }
 .badge.b-official, .badge.b-product, .badge.b-class { color: var(--accent); border-color: var(--accent); }
 .badge.b-ai { color: #9a7a00; border-color: #c9a227; }
 #split-events { max-height: 45vh; overflow: auto; }
+#class-form .row { flex-wrap: wrap; }
