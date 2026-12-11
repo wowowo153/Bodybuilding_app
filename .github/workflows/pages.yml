@@ -42,7 +42,7 @@ jobs:
           open("web/config.js", "w").write("window.APP_CONFIG = " + json.dumps(cfg) + ";\n")
           PY
           # 公開のたびに Service Worker のキャッシュ名を変えて、古い画面が残らないようにする
-          sed -i "s/shell-v1/shell-${GITHUB_SHA::8}/" web/sw.js
+          sed -i -E "s/shell-v[0-9]+/shell-${GITHUB_SHA::8}/" web/sw.js
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
