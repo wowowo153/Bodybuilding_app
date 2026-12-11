@@ -82,7 +82,7 @@ $(".tabbar").addEventListener("click", (e) => {
   if (b.dataset.tab === "history") loadHistory();
   if (b.dataset.tab === "body") loadBody();
   if (b.dataset.tab === "nutrition") loadNutrition();
-  if (b.dataset.tab === "foods") { renderFoodProducts(); renderFoodMenus(); }
+  if (b.dataset.tab === "foods") { renderFoodProducts(); renderFoodMenus(); loadDishClasses().catch(fail); }
 });
 bindChips($("#tier-seg"), ({ tier }) => {
   $$(".tier-panel").forEach((p) => (p.hidden = p.id !== "tier-" + tier));
@@ -96,7 +96,7 @@ async function init() {
   $$("#tab-body input[type=datetime-local]").forEach((i) => (i.value = nowLocalInput()));
   if (initialized) return;
   initialized = true;
-  await Promise.all([loadQuickLists(), loadProducts(), loadTaxonomy().then(() => loadVenues())]).catch(fail);
+  await Promise.all([loadQuickLists(), loadProducts(), loadTaxonomy().then(() => loadVenues()), loadDishClasses()]).catch(fail);
 }
 // アプリに戻ってきたら時刻を今に合わせる
 document.addEventListener("visibilitychange", () => {
@@ -111,7 +111,7 @@ async function insertEvent(row, classification) {
   const { data, error } = await sb.from("intake_events").insert(row).select("id").single();
   if (error) throw error;
   if (classification) {
-    const { error: e2 } = await sb.from("classifications").insert({ ...classification, event_id: data.id, classifier: "manual" });
+    const { error: e2 } = await sb.from("classifications").insert({ classifier: "manual", ...classification, event_id: data.id });
     if (e2) throw e2;
   }
   return async () => {
@@ -659,6 +659,377 @@ $("#b-save").onclick = async () => {
     $$("#b-size button").forEach((b) => b.classList.toggle("on", b.dataset.v === "1"));
   } catch (e) { fail(e); }
 };
+
+// ================================================================ 文章で記録（料理クラス）
+// 文章 → Edge Function parse-meal（Gemini）→ 品目ごとの確認カード → 保存。
+// 家庭料理・外食は料理クラス（dish_classes）の「1単位（1人前）の基準値 × 何人前」で記録する。
+// 実際の量とのずれは、体重から逆算する補正係数（factor_estimates の scope = 'dish_class'）で後から埋める。
+// 分類はクラスの category_id を使う（記録ごとの classifications は作らない。クラスを直せば全記録に効く）。
+let dishClasses = [], classFactors = new Map();
+const CLASS_COLS = "id,name,aliases,kind,tier,venue,parent_id,category_id,unit_label,kcal,protein_g,fat_g,carb_g,salt_eq_g,estimate_source,archived,raw,updated_at";
+const KIND_LABEL = { home: "家庭料理", chain: "チェーン店", restaurant: "外食", packaged: "市販品", other: "その他" };
+const SOURCE_LABEL = { official: "公式値", ai: "AI推定", manual: "手直し", product: "登録済みの商品", class: "登録済みの料理" };
+const FACTOR_LABEL = { own: "このクラス", parent: "分離元から引継ぎ", category: "分類から引継ぎ", tier: "B/C全体から引継ぎ" };
+const NUTRI_KEYS = ["kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g"];
+const NUTRI_NAME = { kcal: "エネルギー kcal", protein_g: "たんぱく質 g", fat_g: "脂質 g", carb_g: "炭水化物 g", salt_eq_g: "食塩相当量 g" };
+const tierOfKind = (k) => (k === "home" ? "C" : "B");
+const mul = (x, m) => (x == null || x === "" ? null : +x * m);
+const nutriText = (v, m = 1) =>
+  `${r1(mul(v.kcal, m))} kcal ・ P ${r1(mul(v.protein_g, m))}g ・ F ${r1(mul(v.fat_g, m))}g ・ C ${r1(mul(v.carb_g, m))}g ・ 塩 ${r1(mul(v.salt_eq_g, m))}g`;
+const classLabel = (c) => c.name + (c.venue ? `（${c.venue}）` : "");
+const classById = (id) => dishClasses.find((c) => c.id === id);
+
+async function loadDishClasses() {
+  const [c, f] = await Promise.all([
+    sb.from("dish_classes").select(CLASS_COLS).order("updated_at", { ascending: false }).limit(2000),
+    sb.from("v_dish_class_factor").select("dish_class_id,factor,ci_low,ci_high,factor_source"),
+  ]);
+  if (c.error) throw c.error;
+  dishClasses = c.data;
+  classFactors = new Map((f.data || []).map((x) => [x.dish_class_id, x])); // 係数が読めなくても一覧は出す
+  renderFoodClasses();
+}
+
+// 分類（代表値を持つ末端）の選択肢。外食は B.*、家の食事は C.*
+function categoryOptions(tier, selected) {
+  const leaves = taxonomy.filter((t) => t.rep_kcal != null && t.tier_scope.includes(tier));
+  const name = (t) => {
+    const p = taxonomy.find((x) => x.id === t.parent_id);
+    return (p && p.parent_id ? p.name + "／" : "") + t.name;
+  };
+  return `<option value="">（未分類）</option>` + leaves.map((t) =>
+    `<option value="${t.id}" ${t.id === selected ? "selected" : ""}>${esc(name(t))}</option>`).join("");
+}
+
+// ---- 解析と確認カード
+let tItems = [], tMeta = { text: "", sources: [], model: null };
+$("#t-parse").onclick = async () => {
+  const text = $("#t-text").value.trim();
+  if (!text) return toast("食べた内容を入れてください");
+  const status = $("#t-status");
+  status.textContent = "解析中…（チェーン店の公式値を調べるときは20秒ほどかかります）";
+  $("#t-parse").disabled = true;
+  try {
+    const { data, error } = await sb.functions.invoke("parse-meal", { body: { text } });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch { /* そのまま */ }
+      throw new Error(msg);
+    }
+    tMeta = { text, sources: data.sources || [], model: data.model };
+    tItems = (data.items || []).map((it) => ({
+      ...it,
+      ai: { ...it },               // AIが返した元の値（保存時に raw へ残す）
+      include: true,
+      target: it.match_type !== "none" && it.match_id ? `${it.match_type}:${it.match_id}` : "new",
+      edited: false,               // 栄養値を人が直したか
+    }));
+    status.textContent = tItems.length
+      ? `${tItems.length}品に分けました。内容を確認・修正してから記録してください。${data.notes ? "（" + data.notes + "）" : ""}`
+      : "品目を読み取れませんでした。言い方を変えて試してください。";
+    renderTItems();
+  } catch (e) {
+    status.textContent = "解析できませんでした: " + e.message;
+  } finally {
+    $("#t-parse").disabled = false;
+  }
+};
+$("#t-clear").onclick = () => { tItems = []; renderTItems(); $("#t-text").focus(); };
+
+// 記録先の候補：AIが当てた物、新規、名前が似ている登録済みのクラス・商品
+function targetOptions(it) {
+  const n = norm(it.name), opts = [];
+  const add = (v, l) => { if (!opts.some((o) => o.v === v)) opts.push({ v, l }); };
+  if (it.match_type === "class" && classById(it.match_id)) add(`class:${it.match_id}`, `登録済みの料理：${classLabel(classById(it.match_id))}`);
+  if (it.match_type === "product" && productCache.get(it.match_id)) add(`product:${it.match_id}`, `登録済みの商品：${productCache.get(it.match_id).name}`);
+  add("new", "新しい料理クラスとして登録");
+  const similar = (s) => { const m = norm(s); return m && n && (m.includes(n) || n.includes(m)); };
+  dishClasses.filter((c) => !c.archived && (similar(c.name) || (c.aliases || []).some(similar))).slice(0, 10)
+    .forEach((c) => add(`class:${c.id}`, `登録済みの料理：${classLabel(c)}`));
+  products.filter((p) => similar(p.name)).slice(0, 5).forEach((p) => add(`product:${p.id}`, `登録済みの商品：${p.name}`));
+  if (it.target !== "new" && !opts.some((o) => o.v === it.target)) {
+    const [type, id] = it.target.split(":");
+    const ent = type === "class" ? classById(id) : productCache.get(id);
+    if (ent) add(it.target, type === "class" ? `登録済みの料理：${classLabel(ent)}` : `登録済みの商品：${ent.name}`);
+  }
+  return opts;
+}
+// 記録先に応じた「1単位あたりの値」と単位
+function tValues(it) {
+  const [type, id] = it.target.split(":");
+  if (type === "class" && classById(id)) {
+    const c = classById(id);
+    return { values: c, unit: c.unit_label, source: "class", readonly: true };
+  }
+  if (type === "product" && productCache.get(id)) {
+    const p = productCache.get(id);
+    return { values: p, unit: servingText(p), source: "product", readonly: true };
+  }
+  return { values: it, unit: it.unit_label, source: it.edited ? "manual" : it.basis === "official" ? "official" : "ai", readonly: false };
+}
+function tItemHtml(it, i) {
+  const v = tValues(it);
+  const isNew = !v.readonly;
+  const conf = it.confidence != null ? ` ・ 自信度 ${Math.round(it.confidence * 100)}%` : "";
+  const src = it.source_url ? ` ・ <a href="${esc(it.source_url)}" target="_blank" rel="noopener">出典</a>` : "";
+  return `<div class="card t-item${it.include ? "" : " off"}" data-i="${i}">
+    <div class="t-head">
+      <input type="checkbox" data-f="include" ${it.include ? "checked" : ""} aria-label="記録する">
+      <input data-f="name" value="${esc(it.name)}" class="grow" ${isNew ? "" : "disabled"}>
+      <span class="badge b-${v.source}">${esc(SOURCE_LABEL[v.source])}</span>
+    </div>
+    ${it.said && it.said !== it.name ? `<span class="sub">「${esc(it.said)}」</span>` : ""}
+    <label>記録先<select data-f="target">${targetOptions(it).map((o) =>
+      `<option value="${esc(o.v)}" ${o.v === it.target ? "selected" : ""}>${esc(o.l)}</option>`).join("")}</select></label>
+    ${isNew ? `<div class="nutri-grid">
+      <label>種類<select data-f="kind">${Object.entries(KIND_LABEL).map(([k, l]) =>
+        `<option value="${k}" ${k === it.kind ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label>店名<input data-f="venue" value="${esc(it.venue || "")}" placeholder="${it.kind === "home" ? "（家）" : ""}"></label>
+    </div>
+    <label>分類<select data-f="category_id">${categoryOptions(tierOfKind(it.kind), it.category_id)}</select></label>` : ""}
+    <div class="qty-row t-qty">
+      <span>量</span><input data-f="quantity" type="number" step="any" min="0.05" inputmode="decimal" value="${+it.quantity}">
+      <span>×</span>${isNew ? `<input data-f="unit_label" value="${esc(it.unit_label)}" class="grow">` : `<span>${esc(v.unit)}</span>`}
+    </div>
+    <span class="sub">${esc(isNew ? it.unit_label : v.unit)}あたり${isNew ? "（直せます）" : "（登録済みの値）"}</span>
+    <div class="nutri-grid">${NUTRI_KEYS.map((k) =>
+      `<label>${NUTRI_NAME[k]}<input data-f="${k}" type="number" step="any" min="0" inputmode="decimal" value="${v.values[k] ?? ""}" ${isNew ? "" : "disabled"}></label>`).join("")}
+    </div>
+    <p class="totals t-line"></p>
+    <span class="sub">${esc(KIND_LABEL[it.kind] || "")}${it.venue ? "・" + esc(it.venue) : ""}${conf}${src}${it.notes ? "<br>" + esc(it.notes) : ""}</span>
+  </div>`;
+}
+function renderTItems() {
+  $("#t-items").innerHTML = tItems.map(tItemHtml).join("");
+  $("#t-actions").hidden = !tItems.length;
+  $("#t-sources").innerHTML = tMeta.sources.length
+    ? "参照したページ: " + tMeta.sources.slice(0, 5).map((s) =>
+      `<a href="${esc(s.uri)}" target="_blank" rel="noopener">${esc(s.title || "リンク")}</a>`).join("、")
+    : "";
+  updateTTotals();
+}
+function updateTTotals() {
+  const sum = Object.fromEntries(NUTRI_KEYS.map((k) => [k, 0]));
+  let n = 0;
+  tItems.forEach((it, i) => {
+    const v = tValues(it), q = +it.quantity || 0;
+    const line = $(`.t-item[data-i="${i}"] .t-line`);
+    if (line) line.textContent = `合計 ${nutriText(v.values, q)}`;
+    if (!it.include) return;
+    n++;
+    NUTRI_KEYS.forEach((k) => (sum[k] += (+v.values[k] || 0) * q));
+  });
+  $("#t-total").textContent = `${n}品 ・ ${nutriText(sum)}`;
+  $("#t-save").disabled = !n;
+}
+function onTInput(e) {
+  const card = e.target.closest(".t-item");
+  const f = e.target.dataset.f;
+  if (!card || !f) return;
+  const it = tItems[+card.dataset.i];
+  const val = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  if (NUTRI_KEYS.includes(f)) { it[f] = val === "" ? null : parseFloat(val); it.edited = true; }
+  else if (f === "quantity") it.quantity = parseFloat(val) || 0;
+  else it[f] = val;
+  // 記録先・種類・名前が変わったら、そのカードだけ描き直す（候補や入力欄が変わるため）
+  if (e.type === "change" && ["target", "kind", "name", "include"].includes(f)) {
+    if (f === "kind") it.category_id = null;
+    card.outerHTML = tItemHtml(it, +card.dataset.i);
+  }
+  updateTTotals();
+}
+$("#t-items").addEventListener("input", onTInput);
+$("#t-items").addEventListener("change", onTInput);
+
+$("#t-save").onclick = async () => {
+  const items = tItems.filter((it) => it.include);
+  if (!items.length) return;
+  for (const it of items) {
+    if (!(it.quantity > 0)) return toast(`「${it.name}」の量を入れてください`);
+    if (it.target === "new" && !String(it.name).trim()) return toast("名前のない品目があります");
+  }
+  const eaten_at = inputToIso($("#meal-time").value);
+  const eventIds = [], createdClasses = [];
+  $("#t-save").disabled = true;
+  try {
+    for (const it of items) {
+      const [type, id] = it.target.split(":");
+      const raw = {
+        source: "text", text: tMeta.text, dish: it.name, ...(it.said && { said: it.said }),
+        ai: it.ai, model: tMeta.model, context: { place: it.kind === "home" ? "自宅" : "外食" },
+      };
+      let row;
+      if (type === "product") {
+        row = { tier: "A", product_id: id, quantity: it.quantity, eaten_at, raw };
+      } else {
+        let cls = type === "class" ? classById(id) : null;
+        if (!cls) {
+          const name = String(it.name).trim();
+          const { data, error } = await sb.from("dish_classes").insert({
+            name,
+            aliases: it.said && norm(it.said) !== norm(name) ? [it.said] : [],
+            kind: it.kind, tier: tierOfKind(it.kind), venue: it.venue?.trim() || null,
+            category_id: it.category_id || null, unit_label: String(it.unit_label || "1人前").trim(),
+            ...Object.fromEntries(NUTRI_KEYS.map((k) => [k, it[k] === "" ? null : it[k]])),
+            estimate_source: it.edited ? "manual" : it.basis === "official" ? "official" : "ai",
+            raw: {
+              ai: it.ai, text: tMeta.text, model: tMeta.model,
+              sources: it.source_url ? [{ uri: it.source_url }] : tMeta.sources,
+            },
+          }).select(CLASS_COLS).single();
+          if (error) throw error;
+          cls = data;
+          createdClasses.push(cls.id);
+          dishClasses.unshift(cls);
+        } else if (it.said) {
+          // 言い方を別名として覚えておく（次回の照合が当たりやすくなる）
+          const known = [cls.name, ...(cls.aliases || [])].map(norm);
+          if (!known.includes(norm(it.said))) {
+            const aliases = [...(cls.aliases || []), it.said];
+            const { error } = await sb.from("dish_classes").update({ aliases }).eq("id", cls.id);
+            if (!error) cls.aliases = aliases;
+          }
+        }
+        row = { tier: cls.tier, dish_class_id: cls.id, quantity: it.quantity, eaten_at, raw };
+      }
+      const { data, error } = await sb.from("intake_events").insert(row).select("id").single();
+      if (error) throw error;
+      eventIds.push(data.id);
+    }
+  } catch (e) {
+    // 途中で失敗したら、入れた分を戻す
+    if (eventIds.length) await sb.from("intake_events").delete().in("id", eventIds);
+    if (createdClasses.length) await sb.from("dish_classes").delete().in("id", createdClasses);
+    dishClasses = dishClasses.filter((c) => !createdClasses.includes(c.id));
+    $("#t-save").disabled = false;
+    return fail(e);
+  }
+  const undo = async () => {
+    const { error } = await sb.from("intake_events").delete().in("id", eventIds);
+    if (error) return fail(error);
+    if (createdClasses.length) await sb.from("dish_classes").delete().in("id", createdClasses);
+    toast("取り消しました");
+    loadQuickLists();
+    loadDishClasses().catch(fail);
+  };
+  toast(`${items.map((it) => it.name).join("・")} を記録しました`, undo);
+  tItems = [];
+  $("#t-text").value = "";
+  $("#t-status").textContent = "";
+  renderTItems();
+  loadQuickLists();
+  loadDishClasses().catch(fail);
+};
+
+// ---- 食品タブ：料理クラスの一覧・編集・分離
+function renderFoodClasses() {
+  const ul = $("#f-classes");
+  if (!ul) return;
+  const n = norm($("#f-class-search").value.trim());
+  const hits = dishClasses.filter((c) => !n || norm(c.name).includes(n) || norm(c.venue).includes(n) ||
+    (c.aliases || []).some((a) => norm(a).includes(n)));
+  ul.innerHTML = hits.slice(0, 100).map((c) => {
+    const f = classFactors.get(c.id);
+    const factor = f && f.factor_source !== "none"
+      ? ` ・ 補正係数 ×${r1(f.factor)}（${FACTOR_LABEL[f.factor_source] || f.factor_source}）` : "";
+    const parent = c.parent_id && classById(c.parent_id) ? ` ・ 分離元 ${esc(classById(c.parent_id).name)}` : "";
+    return `<li data-id="${c.id}" class="${c.archived ? "off" : ""}"><span class="grow">${esc(classLabel(c))}` +
+      `<small>${esc(KIND_LABEL[c.kind])} ・ ${esc(c.unit_label)}あたり ${r1(c.kcal)}kcal P${r1(c.protein_g)} 塩${r1(c.salt_eq_g)}g ・ ${esc(SOURCE_LABEL[c.estimate_source])}${factor}${parent}</small></span>` +
+      `<button class="small">編集</button></li>`;
+  }).join("") || "<li class='sub'>まだありません。食事タブの「文章で」から記録すると増えます</li>";
+}
+$("#f-class-search").addEventListener("input", renderFoodClasses);
+$("#f-classes").addEventListener("click", (e) => {
+  const li = e.target.closest("li[data-id]");
+  if (li) openClassDialog(classById(li.dataset.id));
+});
+
+let editingClass = null;
+function descendantsOf(id) {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const c of dishClasses) if (c.parent_id && out.has(c.parent_id) && !out.has(c.id)) { out.add(c.id); grew = true; }
+  }
+  return out;
+}
+function openClassDialog(c) {
+  if (!c) return;
+  editingClass = c;
+  const f = $("#class-form");
+  f.reset();
+  f.name.value = c.name;
+  f.aliases.value = (c.aliases || []).join("、");
+  f.kind.value = c.kind;
+  f.venue.value = c.venue || "";
+  f.unit_label.value = c.unit_label;
+  NUTRI_KEYS.forEach((k) => (f[k].value = c[k] ?? ""));
+  f.category_id.innerHTML = categoryOptions(c.tier, c.category_id);
+  const exclude = descendantsOf(c.id);
+  f.parent_id.innerHTML = `<option value="">（なし：独立したクラス）</option>` + dishClasses
+    .filter((x) => !exclude.has(x.id)).map((x) => `<option value="${x.id}" ${x.id === c.parent_id ? "selected" : ""}>${esc(classLabel(x))}</option>`).join("");
+  f.archived.checked = c.archived;
+  const fac = classFactors.get(c.id);
+  $("#class-info").textContent = `${SOURCE_LABEL[c.estimate_source]}` +
+    (fac && fac.factor_source !== "none" ? ` ・ 補正係数 ×${r1(fac.factor)}（${FACTOR_LABEL[fac.factor_source] || ""}）` : " ・ 補正係数はまだありません");
+  $("#class-dialog").showModal();
+}
+$("#class-form").kind.addEventListener("change", (e) => {
+  $("#class-form").category_id.innerHTML = categoryOptions(tierOfKind(e.target.value), null);
+});
+$("#class-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const action = e.submitter?.value, c = editingClass;
+  if (action === "split") { $("#class-dialog").close(); return openSplitDialog(c); }
+  if (action !== "save") return $("#class-dialog").close();
+  const f = e.target;
+  if (!f.reportValidity()) return;
+  const vals = Object.fromEntries(NUTRI_KEYS.map((k) => [k, f[k].value === "" ? null : parseFloat(f[k].value)]));
+  const changed = NUTRI_KEYS.some((k) => (vals[k] ?? null) !== (c[k] == null ? null : +c[k]));
+  const row = {
+    name: f.name.value.trim(),
+    aliases: f.aliases.value.split(/[、,，]/).map((s) => s.trim()).filter(Boolean),
+    kind: f.kind.value, tier: tierOfKind(f.kind.value), venue: f.venue.value.trim() || null,
+    category_id: f.category_id.value || null, unit_label: f.unit_label.value.trim(),
+    parent_id: f.parent_id.value || null, archived: f.archived.checked,
+    ...vals,
+    ...(changed && { estimate_source: "manual" }),
+  };
+  const { error } = await sb.from("dish_classes").update(row).eq("id", c.id);
+  if (error) return fail(error);
+  $("#class-dialog").close();
+  toast(`${row.name} を保存しました`);
+  loadDishClasses().catch(fail);
+});
+
+async function openSplitDialog(c) {
+  editingClass = c;
+  const f = $("#split-form");
+  f.reset();
+  $("#split-info").textContent = `「${classLabel(c)}」の記録のうち、選んだものを新しいクラスに移します。値は元のクラスを写すので、あとで編集してください。補正係数は、新しいクラス自身の推定ができるまで元のクラスの値を引き継ぎます。`;
+  $("#split-events").innerHTML = "<li class='sub'>読み込み中…</li>";
+  $("#split-dialog").showModal();
+  const { data, error } = await sb.from("intake_events").select("id,eaten_at,quantity,raw,note")
+    .eq("dish_class_id", c.id).order("eaten_at", { ascending: false }).limit(200);
+  if (error) return fail(error);
+  $("#split-events").innerHTML = data.map((ev) => `<li><label class="check grow"><input type="checkbox" value="${ev.id}"> ` +
+    `${fmtTime(ev.eaten_at)} ×${r1(ev.quantity)}<small>${esc(ev.raw?.said || ev.raw?.text || ev.note || "")}</small></label></li>`).join("") ||
+    "<li class='sub'>このクラスの記録はまだありません</li>";
+}
+$("#split-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (e.submitter?.value !== "save") return $("#split-dialog").close();
+  const f = e.target;
+  if (!f.reportValidity()) return;
+  const ids = $$("#split-events input:checked").map((x) => x.value);
+  const { data, error } = await sb.rpc("split_dish_class", { p_source: editingClass.id, p_name: f.name.value.trim(), p_event_ids: ids });
+  if (error) return fail(error);
+  $("#split-dialog").close();
+  toast(`「${f.name.value.trim()}」を分離しました（記録 ${ids.length} 件を移動）`);
+  await loadDishClasses().catch(fail);
+  openClassDialog(classById(data));
+});
 
 // ================================================================ 体重・血圧
 async function insertBody(row) {

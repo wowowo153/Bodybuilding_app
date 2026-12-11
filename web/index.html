@@ -38,9 +38,31 @@
         <div class="card">
           <label>食べた時刻<input type="datetime-local" id="meal-time"></label>
           <div class="seg" id="tier-seg">
+            <button data-tier="T">文章で</button>
             <button data-tier="A" class="on">A 市販品</button>
             <button data-tier="B">B 外食</button>
             <button data-tier="C">C 家の食事</button>
+          </div>
+        </div>
+
+        <!-- 文章で記録（AIが品目・量・栄養値を推定 → 確認して保存） -->
+        <div id="tier-T" class="tier-panel" hidden>
+          <div class="card">
+            <label>食べた内容
+              <textarea id="t-text" rows="3" maxlength="1000"
+                placeholder="例：マックのチーズバーガーとポテトMを食べた&#10;例：家でカレーライス（大盛り）とサラダ"></textarea>
+            </label>
+            <button id="t-parse" class="primary">AIで解析する</button>
+            <p class="sub" id="t-status">登録済みの料理・商品に当てはまるものは、その値を使います。チェーン店は公式の栄養成分を調べ、家庭料理は一般的な1人前で推定します。</p>
+          </div>
+          <div id="t-items"></div>
+          <div class="card" id="t-actions" hidden>
+            <p class="totals" id="t-total"></p>
+            <div class="sub" id="t-sources"></div>
+            <div class="row">
+              <button id="t-clear">やり直す</button>
+              <button id="t-save" class="primary grow">確認した内容で記録する</button>
+            </div>
           </div>
         </div>
 
@@ -115,6 +137,13 @@
           <input type="search" id="f-product-search" placeholder="名称・メーカー・JANで絞り込み">
           <p class="sub" id="f-product-count"></p>
           <ul class="list" id="f-products"></ul>
+        </div>
+        <div class="card">
+          <h3>料理クラス（文章で記録した料理）</h3>
+          <p class="sub">1人前の基準値を持ちます。実際の量とのずれは、体重の推移から逆算する補正係数で後から埋めます。
+            同じ名前でも中身が違う記録は「分離」で別のクラスに分けられます。</p>
+          <input type="search" id="f-class-search" placeholder="料理名・店名で絞り込み">
+          <ul class="list" id="f-classes"></ul>
         </div>
         <div class="card">
           <h3>外食の店とメニュー（B）</h3>
@@ -321,6 +350,55 @@
       <div class="row">
         <button value="cancel" formnovalidate>やめる</button>
         <button value="save" class="primary grow">登録</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 料理クラスの編集 -->
+  <dialog id="class-dialog">
+    <form id="class-form" method="dialog">
+      <h3>料理クラスを編集</h3>
+      <p class="sub" id="class-info"></p>
+      <label>名前<input name="name" required></label>
+      <label>別名（読点区切り。AIの照合に使います）<input name="aliases" placeholder="例：カレー、ポークカレー"></label>
+      <div class="nutri-grid">
+        <label>種類<select name="kind">
+          <option value="home">家庭料理</option><option value="chain">チェーン店</option><option value="restaurant">外食（個人店など）</option>
+          <option value="packaged">市販品</option><option value="other">その他</option>
+        </select></label>
+        <label>店名<input name="venue"></label>
+      </div>
+      <label>分類（補正係数の階層に使います）<select name="category_id"></select></label>
+      <label>基準値の単位<input name="unit_label" required placeholder="1人前"></label>
+      <div class="nutri-grid">
+        <label>エネルギー kcal<input name="kcal" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>たんぱく質 g<input name="protein_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>脂質 g<input name="fat_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>炭水化物 g<input name="carb_g" type="number" step="any" min="0" inputmode="decimal"></label>
+        <label>食塩相当量 g<input name="salt_eq_g" type="number" step="any" min="0" inputmode="decimal"></label>
+      </div>
+      <p class="sub">基準値を直すと、このクラスの過去の記録すべてに反映されます。一部の記録だけ変えたいときは「分離」を使ってください。</p>
+      <label>分離元（親）<select name="parent_id"></select></label>
+      <label class="check"><input type="checkbox" name="archived"> 使わない（一覧とAIの照合に出さない）</label>
+      <div class="row">
+        <button value="cancel" formnovalidate>やめる</button>
+        <button value="split" formnovalidate>分離…</button>
+        <button value="save" class="primary grow">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 料理クラスの分離 -->
+  <dialog id="split-dialog">
+    <form id="split-form" method="dialog">
+      <h3>クラスを分離する</h3>
+      <p class="sub" id="split-info"></p>
+      <label>新しいクラスの名前<input name="name" required placeholder="例：カレーライス（大盛り）"></label>
+      <span class="sub">新しいクラスに移す記録</span>
+      <ul class="list" id="split-events"></ul>
+      <div class="row">
+        <button value="cancel" formnovalidate>やめる</button>
+        <button value="save" class="primary grow">分離する</button>
       </div>
     </form>
   </dialog>

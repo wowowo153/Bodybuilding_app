@@ -10,6 +10,7 @@
 | `web/` | PWA（画面）。ビルド不要の HTML / JavaScript | GitHub Pages で公開（`.github/workflows/pages.yml`） |
 | `supabase/migrations/` | テーブル・RLS・集計ビューの定義 | main に入ると自動で Supabase に反映（`.github/workflows/supabase-deploy.yml`） |
 | `supabase/functions/read-label/` | 栄養成分表示の写真を Gemini で読み取る Edge Function | 同上のワークフローでデプロイ |
+| `supabase/functions/parse-meal/` | 「家でカレーライスとサラダ」のような文章を品目・量・栄養値に分ける Edge Function（保存はしない） | 同上 |
 | `analysis/` | 解析バッチ（ステップ3以降）。今は `gemini_models.py` だけ | GitHub Actions で定期実行する予定 |
 
 ### キーの置き場所
@@ -32,12 +33,17 @@ Gemini のモデル名はコードに書かず、モデル選定サービスか�
 - 外部連携は生のテーブルではなくビューを使います。
 - 市販品（区分A）の栄養値は「serving_amount serving_unit 当たり」（例：100 g、1 個（50g））で持ちます。
   記録の `quantity` は「その単位の何倍食べたか」です（既定 1）。
+- 文章で記録した家庭料理・外食は料理クラス（`dish_classes`）の「1人前の基準値 × 何人前」で計算します。
+  基準値はAI推定またはチェーン店の公式値で、実際の量とのずれは補正係数（`factor_estimates` の `scope = 'dish_class'`、
+  値 = 実際 ÷ 基準）で後から埋めます。クラスは後から分離でき（`split_dish_class`）、分離したクラスは自分の係数ができるまで元のクラスの係数を引き継ぎます。
 - 商品や店・メニューは「食品」タブで食べる前に登録しておけます。食事タブでは名称・メーカー・JAN・店名で検索して記録します。
 
 | ビュー | 中身 |
 | --- | --- |
 | `v_intake_nutrients` | 食事1件ごとの栄養値（Aは表示値×数量、B・Cは代表値×量。補正係数はまだ掛けない） |
 | `v_daily_intake` | 1日ごとの合計（区分別の内訳つき） |
+| `v_dish_class_factor` | 料理クラスごとの補正係数（自分 → 分離元 → 分類 → B/C全体 → 1 の順に引き継ぐ） |
+| `v_daily_class_intake` | 逆算用：1日ごと・料理クラスごとの「何人前食べたか」と基準値の合計 |
 | `v_daily_body` | 1日ごとの体重（最初の測定と平均）と血圧（2回分を平均してから1日の平均） |
 
 ## ログインとデータの保護
