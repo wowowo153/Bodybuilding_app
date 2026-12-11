@@ -1,5 +1,5 @@
 // 画面のファイルだけをキャッシュする（記録データは常に Supabase が正本）
-const CACHE = "shell-v2";
+const CACHE = "shell-v3";
 const SHELL = ["./", "index.html", "app.js", "targets.js", "style.css", "config.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {

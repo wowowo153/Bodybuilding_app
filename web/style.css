@@ -84,3 +84,15 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .basis li { margin: .2em 0; }
 .hist-goal { font-size: .8em; margin: 0 0 .4em; color: var(--sub); }
 .hist-goal .low { color: #9a7a00; } .hist-goal .high { color: var(--danger); } .hist-goal .ok { color: var(--accent); }
+textarea { width: 100%; padding: .55em .6em; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: inherit; color: inherit; margin-top: .25em; resize: vertical; }
+label.check { display: flex; align-items: center; gap: .5em; color: var(--fg); font-size: .95em; }
+label.check input { width: auto; }
+.t-head { display: flex; align-items: center; gap: .5em; margin-bottom: .4em; }
+.t-head input[type=checkbox] { width: 1.3em; height: 1.3em; flex: none; }
+.t-item.off, .list li.off { opacity: .5; }
+.t-qty { margin-bottom: .2em; }
+.t-qty input[data-f=quantity] { width: 5em; }
+.badge { flex: none; font-size: .75em; padding: .2em .6em; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); color: var(--sub); }
+.badge.b-official, .badge.b-product, .badge.b-class { color: var(--accent); border-color: var(--accent); }
+.badge.b-ai { color: #9a7a00; border-color: #c9a227; }
+#split-events { max-height: 45vh; overflow: auto; }
