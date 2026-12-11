@@ -125,7 +125,7 @@ async function insertEvent(row, classification) {
 // 記録では「その単位の何倍食べたか」を quantity に入れる（既定 1）。
 let products = [];          // 登録済みの商品（検索は手元で行う。1人分なので全件読んでも軽い）
 const productCache = new Map();
-const PRODUCT_COLS = "id,jan,name,brand,serving,serving_amount,serving_unit,kcal,protein_g,fat_g,carb_g,salt_eq_g,source,verified,raw,updated_at";
+const PRODUCT_COLS = "id,jan,name,brand,serving,serving_amount,serving_unit,kcal,protein_g,fat_g,carb_g,salt_eq_g,source,source_url,verified,raw,updated_at";
 
 // 検索用に表記ゆれ（全角・半角、大文字・小文字、ひらがな・カタカナ）をそろえる
 const norm = (s) => String(s ?? "").normalize("NFKC").toLowerCase()
@@ -318,16 +318,20 @@ async function onJan(jan) {
       return;
     }
     openProductDialog({ jan }, { mode: scanMode });
-    lookupOpenFoodFacts(jan);
+    // まず外部DB、栄養成分が取れなかったときだけ AI に Web を調べさせる
+    if (!(await lookupOpenFoodFacts(jan))) await lookupJanWithAI(jan);
   } catch (e) { fail(e); }
 }
+// 調べている間に別の商品を開いた・手で入力した場合に、結果で上書きしないための確認
+const stillEditing = (jan) => $("#product-dialog").open && $("#product-form").jan.value.trim() === jan;
 
 // Open Food Facts（読み取りの補助。日本の商品は載っていないことも多い）
+//   栄養成分（kcal）まで入れられたら true
 async function lookupOpenFoodFacts(jan) {
   try {
     const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${jan}.json?fields=product_name,brands,nutriments,serving_size`);
     const j = await res.json();
-    if (j.status !== 1 || !j.product) return;
+    if (j.status !== 1 || !j.product || !stillEditing(jan)) return false;
     const p = j.product, n = p.nutriments || {};
     const f = $("#product-form");
     if (!f.name.value) f.name.value = p.product_name || "";
@@ -342,10 +346,55 @@ async function lookupOpenFoodFacts(jan) {
       f.carb_g.value = n.carbohydrates_100g ?? "";
       f.salt_eq_g.value = n.salt_100g ?? "";
       f.dataset.source = "external_db";
+      $("#product-hint").textContent = "Open Food Facts の情報（100g当たり）を入れました。パッケージの表示と合っているか確認してください。";
+      return true;
     }
-    $("#product-hint").textContent = "Open Food Facts の情報（100g当たり）を入れました。パッケージの表示と合っているか確認してください。";
-  } catch { /* 補助なので失敗しても無視 */ }
+    return false;
+  } catch { return false; /* 補助なので失敗しても次へ */ }
 }
+
+// 外部DBに無いとき: AI（軽量モデル）が JAN でメーカー公式・小売の商品ページを調べて栄養成分を読み取る。
+//   読み取りミスがありうるので、空欄だけ埋めて出典と注意点を見せ、人が確認してから登録する。
+async function lookupJanWithAI(jan) {
+  const box = $("#jan-ai");
+  const show = (html, cls = "") => { box.className = "ai-box " + cls; box.innerHTML = html; box.hidden = false; };
+  show("JANで Web を調べています…（20秒ほどかかります）");
+  try {
+    const { data, error } = await sb.functions.invoke("lookup-jan", { body: { jan } });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch { /* そのまま */ }
+      throw new Error(msg);
+    }
+    if (!stillEditing(jan)) return;
+    if (!data.found) {
+      show("Web で栄養成分を見つけられませんでした。栄養成分表示を撮影して読み取るか、手で入力してください。" +
+        (data.warnings?.length ? `<br>${data.warnings.map(esc).join("<br>")}` : ""));
+      return;
+    }
+    const f = $("#product-form");
+    const filled = [];
+    for (const k of ["name", "brand", "serving_amount", "serving_unit", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g"]) {
+      if (data[k] != null && f[k].value === "") { f[k].value = data[k]; filled.push(k); }
+    }
+    if (filled.some((k) => NUTRI_FIELDS.includes(k))) {
+      f.dataset.source = "web_jan";
+      f.dataset.sourceUrl = data.source_url || "";
+      f.dataset.raw = JSON.stringify({ jan_lookup: { ...data, filled } });
+    }
+    const src = data.source_url
+      ? `出典: <a href="${esc(data.source_url)}" target="_blank" rel="noopener">${esc(data.source_title || new URL(data.source_url).hostname)}</a>`
+      : "出典URLは取れませんでした";
+    const conf = data.confidence != null ? `（確からしさ ${Math.round(data.confidence * 100)}%）` : "";
+    const notes = [...(data.warnings || []), ...(data.notes ? [data.notes] : [])];
+    show(`<b>AIが Web で調べた値を入れました${conf}。</b>読み取りミスがありえます。出典ページやパッケージの表示と見比べ、直してから登録してください。<br>${src}` +
+      (notes.length ? `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""),
+    data.confidence < 0.6 || data.warnings?.length ? "warn" : "");
+  } catch (e) {
+    if (stillEditing(jan)) show("Web での検索に失敗しました: " + esc(e.message) + "。撮影するか手で入力してください。");
+  }
+}
+const NUTRI_FIELDS = ["serving_amount", "serving_unit", "kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g"];
 
 // ---------------------------------------------------------------- 商品の登録・編集
 //   mode: "record"   … 登録したあと、そのまま記録ダイアログへ（食事タブ）
@@ -360,6 +409,12 @@ function openProductDialog(values = {}, { mode = "register" } = {}) {
   f.reset();
   f.dataset.source = values.source || "";
   f.dataset.raw = JSON.stringify(values.raw || {});
+  f.dataset.sourceUrl = values.source_url || "";
+  const box = $("#jan-ai");
+  box.hidden = !values.source_url;
+  box.className = "ai-box";
+  box.innerHTML = values.source_url
+    ? `出典: <a href="${esc(values.source_url)}" target="_blank" rel="noopener">${esc(values.source_url)}</a>` : "";
   for (const k of PRODUCT_FIELDS) if (values[k] != null) f[k].value = values[k];
   // 旧形式（文字列だけ）の単位が残っていれば、単位欄の候補として出す
   if (mode === "edit" && !values.serving_amount && values.serving) f.serving_unit.value = values.serving;
@@ -411,6 +466,8 @@ $("#label-photo").addEventListener("change", async (e) => {
       if (data[k] != null && !(k === "name" && f.name.value) && !(k === "brand" && f.brand.value)) f[k].value = data[k];
     }
     f.dataset.source = "label_ocr";
+    f.dataset.sourceUrl = "";
+    $("#jan-ai").hidden = true;
     f.dataset.raw = JSON.stringify({ label_ocr: data });
     status.textContent = "読み取りました。数値と単位を確認してから登録してください。" + (data.notes ? `（${data.notes}）` : "");
   } catch (err) {
@@ -435,6 +492,7 @@ $("#product-form").addEventListener("submit", async (e) => {
     serving: `${amount}${unit}当たり`, // 表示・互換用
     kcal: num("kcal"), protein_g: num("protein_g"), fat_g: num("fat_g"), carb_g: num("carb_g"), salt_eq_g: num("salt_eq_g"),
     source: f.dataset.source || "manual",
+    source_url: f.dataset.sourceUrl || null,
     verified: true, // 登録画面で人が確認した
     raw: JSON.parse(f.dataset.raw || "{}"),
   };
@@ -877,6 +935,7 @@ $("#t-save").onclick = async () => {
           serving_amount: sp.amount, serving_unit: sp.unit || unitLabel, serving: `${sp.amount}${sp.unit}当たり`,
           ...Object.fromEntries(NUTRI_KEYS.map((k) => [k, it[k] === "" ? null : it[k]])),
           source: it.basis === "official" && !it.edited ? "web_official" : "manual",
+          source_url: it.source_url || null,
           verified: true, // 確認画面で人が確認した
           raw: { ai: it.ai, text: tMeta.text, model: tMeta.model, sources: it.source_url ? [{ uri: it.source_url }] : tMeta.sources },
         }).select(PRODUCT_COLS).single();

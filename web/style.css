@@ -97,3 +97,9 @@ label.check input { width: auto; }
 .badge.b-ai { color: #9a7a00; border-color: #c9a227; }
 #split-events { max-height: 45vh; overflow: auto; }
 #class-form .row { flex-wrap: wrap; }
+
+/* JAN の AI 補完の結果（出典・注意点） */
+.ai-box { font-size: .85em; padding: .6em .8em; border-radius: 8px; background: color-mix(in srgb, var(--accent) 10%, transparent); margin: .4em 0; }
+.ai-box.warn { background: color-mix(in srgb, #e8a400 20%, transparent); }
+.ai-box ul { margin: .3em 0 0; padding-left: 1.2em; }
+.ai-box a { word-break: break-all; }
