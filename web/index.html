@@ -380,9 +380,11 @@
       <p class="sub">基準値を直すと、このクラスの過去の記録すべてに反映されます。一部の記録だけ変えたいときは「分離」を使ってください。</p>
       <label>分離元（親）<select name="parent_id"></select></label>
       <label class="check"><input type="checkbox" name="archived"> 使わない（一覧とAIの照合に出さない）</label>
+      <p class="sub">公式の栄養成分が分かっている物（チェーン店のメニュー・市販品）は「市販品に移す」で区分Aの商品にできます。</p>
       <div class="row">
         <button value="cancel" formnovalidate>やめる</button>
         <button value="split" formnovalidate>分離…</button>
+        <button value="to-product" formnovalidate>市販品に移す</button>
         <button value="save" class="primary grow">保存</button>
       </div>
     </form>
