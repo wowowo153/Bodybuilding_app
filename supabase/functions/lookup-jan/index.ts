@@ -1,6 +1,7 @@
 /**
  * lookup-jan: JAN コードから商品名と栄養成分を Web で調べて JSON で返す。
- * 外部DB（Open Food Facts）で見つからなかったときだけ PWA から呼ぶ。保存はしない
+ * 未登録の JAN を読んだら PWA から呼ぶ（外部DBは 100g 当たりの値しか持たないことが多いので使わない）。
+ * 値は「1袋」「1本」など実際に食べる単位で返す（表示が 100g 当たりで1回で食べきる商品なら、内容量で換算する）。保存はしない
  * （AIの読み取りミスに備え、画面で確認・修正してから PWA が市販品（区分A）として登録する）。
  *
  * 呼び出し元: PWA（ログイン済みユーザーのみ）
@@ -8,14 +9,15 @@
  *   → { "found": true|false, "name", "brand", "serving_amount", "serving_unit", "kcal", "protein_g", "fat_g",
  *       "carb_g", "salt_eq_g", "source_url", "source_title", "confidence", "notes", "sources": [...], "model" }
  *
- * 調べ方: 軽量モデル（low）に Google 検索（＋読めるならページの中身＝URL context）を使わせ、
+ * 調べ方: middle モデルに Google 検索（＋読めるならページの中身＝URL context）を使わせ、
  *   メーカー公式 → 小売・通販の商品ページ の順で栄養成分表示を探させる。
  *   機械的な取得を規約で禁じているサイト（DENY_HOSTS）は使わせず、出典がそこなら値を捨てる。
  * シークレット: GEMINI_API_KEY, MODEL_SERVICE_URL, MODEL_SERVICE_TOKEN
  */
 import { getModel, reportFailure } from "../_shared/gemini_models.ts";
 
-const MODEL_KIND = "low";
+// 取れた値がそのまま商品マスタの元になり、JAN の取り違えを避ける判断も要るので middle（呼ぶのは未登録の JAN のときだけ）
+const MODEL_KIND = "middle";
 
 // 利用規約で自動取得（スクレイピング・データ収集）を禁じているサイト。出典に使わない。
 const DENY_HOSTS = [
@@ -55,6 +57,10 @@ const SCHEMA = {
     carb_g: { type: "NUMBER", nullable: true },
     salt_eq_g: { type: "NUMBER", nullable: true },
     sodium_mg: { type: "NUMBER", nullable: true },
+    net_amount: { type: "NUMBER", nullable: true },    // 内容量（例: 110）
+    net_unit: { type: "STRING", nullable: true },      // 内容量の単位（g / ml）
+    package_word: { type: "STRING", nullable: true },  // 包装の数え方（袋・本・個・パック・缶・食）
+    single_serving: { type: "BOOLEAN", nullable: true }, // 1包装を1回で食べきる（飲みきる）商品か
     source_url: { type: "STRING", nullable: true },
     source_title: { type: "STRING", nullable: true },
     confidence: { type: "NUMBER" },
@@ -79,7 +85,13 @@ function buildPrompt(jan: string, withSchema: boolean) {
    JANコードが一致する確証がない（似た商品名だけで判断した）ときも found=false にするか、confidence を低くして notes に書く。
 
 ## 出力のきまり
-- serving_amount / serving_unit: 値が何あたりか。「100g当たり」→ 100 と "g"、「1個（50g）当たり」→ 1 と "個（50g）"、「1本（500ml）当たり」→ 1 と "本（500ml）"。
+- 値は実際に食べる単位で記録したいので、栄養成分表示に「1袋当たり」「1本当たり」「1個当たり」「1食当たり」などの値があれば、
+  100g当たりの値よりそちらを優先して使う。100g（100ml）当たりの表示しかなければ、その値をそのまま入れる（換算はしない）。
+- serving_amount / serving_unit: 入れた値が何あたりか。「100g当たり」→ 100 と "g"、「1個（50g）当たり」→ 1 と "個（50g）"、「1本（500ml）当たり」→ 1 と "本（500ml）"。
+- net_amount / net_unit: 1包装の内容量（例: 110 と "g"、500 と "ml"）。分からなければ null。
+- package_word: 1包装の数え方（袋・本・個・パック・缶・カップ・食 など）。
+- single_serving: 1包装を1回で食べきる・飲みきる商品なら true（おにぎり、サラダチキン、ペットボトル飲料、カップ麺など）。
+  何回かに分けて使う商品（大袋の菓子、パスタ500g、調味料など）は false。
 - kcal（エネルギー）、protein_g（たんぱく質）、fat_g（脂質）、carb_g（炭水化物）、salt_eq_g（食塩相当量）。
 - 食塩相当量がなくナトリウムだけなら salt_eq_g=null、sodium_mg にナトリウム（mg）。
 - jan_on_page: ページ上で確認できたJANコード（確認できなければ null）。
@@ -89,7 +101,7 @@ function buildPrompt(jan: string, withSchema: boolean) {
 ${withSchema ? "" : `
 次の形の JSON だけを出力する（前後に説明や \`\`\` を付けない）。
 {"found":true,"jan_on_page":"${jan}","name":"","brand":"","serving_amount":100,"serving_unit":"g","kcal":0,"protein_g":0,"fat_g":0,
-"carb_g":0,"salt_eq_g":0,"sodium_mg":null,"source_url":"https://...","source_title":"","confidence":0.8,"notes":null}`}`;
+"carb_g":0,"salt_eq_g":0,"sodium_mg":null,"net_amount":110,"net_unit":"g","package_word":"袋","single_serving":true,"source_url":"https://...","source_title":"","confidence":0.8,"notes":null}`}`;
 }
 
 /** ログイン中のユーザーか確かめる（Supabase Auth に問い合わせる） */
@@ -141,6 +153,47 @@ const httpUrl = (v: unknown) => {
   return s && /^https?:\/\//.test(s) ? s : null;
 };
 
+/** 「500ml」「1.5L」「0.2kg」などの量を g / ml にそろえる */
+function toBase(amount: number | null, unit: string | null): { v: number; u: "g" | "ml" } | null {
+  if (!amount || !unit) return null;
+  const u = unit.normalize("NFKC").trim().toLowerCase();
+  if (u === "g") return { v: amount, u: "g" };
+  if (u === "kg") return { v: amount * 1000, u: "g" };
+  if (u === "ml" || u === "cc") return { v: amount, u: "ml" };
+  if (u === "l") return { v: amount * 1000, u: "ml" };
+  return null;
+}
+const NUTRI = ["kcal", "protein_g", "fat_g", "carb_g", "salt_eq_g"] as const;
+
+/**
+ * 100g（100ml）当たりの表示で、1回で食べきる商品なら、内容量を使って「1袋（110g）」当たりに換算する。
+ * 掛け算は AI にさせずここで行う（計算ミスを避けるため）。換算前の値は label に残す。
+ */
+export function toPackage(out: Record<string, unknown>, x: Record<string, unknown>, warnings: string[]) {
+  const basis = toBase(out.serving_amount as number | null, out.serving_unit as string | null);
+  const netAmount = num(x.net_amount), netUnit = str(x.net_unit);
+  const net = toBase(netAmount, netUnit);
+  out.net_amount = netAmount;
+  out.net_unit = netUnit;
+  if (!basis) return; // すでに「1袋」「1本」などの単位
+  const word = str(x.package_word) ?? (basis.u === "ml" ? "本" : "袋");
+  if (x.single_serving === true && net && net.u === basis.u && basis.v > 0) {
+    const f = net.v / basis.v;
+    const label = Object.fromEntries([["serving_amount", out.serving_amount], ["serving_unit", out.serving_unit],
+      ...NUTRI.map((k) => [k, out[k]])]);
+    out.label = label;
+    for (const k of NUTRI) if (out[k] != null) out[k] = Math.round((out[k] as number) * f * 10) / 10;
+    out.serving_amount = 1;
+    out.serving_unit = `${word}（${netAmount}${netUnit}）`;
+    warnings.push(`表示は${label.serving_amount}${label.serving_unit}当たりなので、内容量${netAmount}${netUnit}で1${word}当たりに換算しました`);
+  } else if (x.single_serving === false) {
+    warnings.push(`何回かに分けて食べる商品なので、表示どおり${out.serving_amount}${out.serving_unit}当たりのままです` +
+      (netAmount ? `（内容量${netAmount}${netUnit ?? ""}）` : ""));
+  } else {
+    warnings.push(`${out.serving_amount}${out.serving_unit}当たりの値です。内容量が分からず1包装当たりに換算できませんでした`);
+  }
+}
+
 /** AIの出力を検証して整える */
 export function sanitize(jan: string, x: Record<string, unknown>, readUrls: string[]) {
   const warnings: string[] = [];
@@ -164,6 +217,7 @@ export function sanitize(jan: string, x: Record<string, unknown>, readUrls: stri
     out.salt_eq_g = Math.round(sodium * 2.54 / 100) / 10;
     warnings.push("ナトリウムから食塩相当量を換算しました");
   }
+  toPackage(out, x, warnings);
   if (isDenied(out.source_url)) {
     // 使わないよう指示したサイトから読んだ値は捨てる
     return { ...out, found: false, kcal: null, protein_g: null, fat_g: null, carb_g: null, salt_eq_g: null,

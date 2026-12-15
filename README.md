@@ -11,7 +11,7 @@
 | `supabase/migrations/` | テーブル・RLS・集計ビューの定義 | main に入ると自動で Supabase に反映（`.github/workflows/supabase-deploy.yml`） |
 | `supabase/functions/read-label/` | 栄養成分表示の写真を Gemini で読み取る Edge Function | 同上のワークフローでデプロイ |
 | `supabase/functions/parse-meal/` | 「家でカレーライスとサラダ」のような文章を品目・量・栄養値に分ける Edge Function（保存はしない） | 同上 |
-| `supabase/functions/lookup-jan/` | 外部DBに無いJANの商品を、AIがメーカー公式・小売の商品ページから調べる Edge Function（保存はしない） | 同上 |
+| `supabase/functions/lookup-jan/` | 未登録のJANの商品を、AIがメーカー公式・小売の商品ページから調べ、1包装当たりなど実際の単位で返す Edge Function（保存はしない） | 同上 |
 | `analysis/` | 解析バッチ（ステップ3以降）。今は `gemini_models.py` だけ | GitHub Actions で定期実行する予定 |
 
 ### キーの置き場所
@@ -100,8 +100,8 @@ python3 -m http.server -d web 8000       # http://localhost:8000 を開く
 ## 使い方の要点
 
 - **区分A（市販品）**：「JANを読む」で読み取り、登録済みならその場で記録。未登録なら登録画面が開くので、
-  まず外部DB（Open Food Facts）を引き、無ければAIがJANでメーカー公式や小売の商品ページを調べて値を入れます
-  （Amazon・楽天など自動取得を禁じているサイトは使いません）。出典リンクと注意点が出るので、見比べて直してから登録します。
+  AIがJANでメーカー公式や小売の商品ページを調べて値を入れます（Amazon・楽天など自動取得を禁じているサイトは使いません）。
+  値は「1袋」「1本」など実際に食べる単位で入ります。表示が100g当たりでも、1回で食べきる商品なら内容量で換算します。出典リンクと注意点が出るので、見比べて直してから登録します。
   見つからなければ「栄養成分表示を撮影して読み取る」で数値を入れます。2回目からは読むだけです。
   「よく食べる物」「直近」からは1タップで記録できます（数量は先に選ぶ）。
 - **区分B（外食）**：店とメニューは初回だけ登録。メニューにはカテゴリ（ラーメン、定食など）を付けます。量は少・普通・大。
