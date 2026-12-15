@@ -318,9 +318,8 @@ async function onJan(jan) {
       return;
     }
     openProductDialog({ jan }, { mode: scanMode });
-    // まず外部DB、栄養成分が取れなかったときだけ AI に Web を調べさせる
-    janStatus("外部DBを確認しています…");
-    if (!(await lookupOpenFoodFacts(jan))) await lookupJanWithAI(jan);
+    // AI に Web を調べさせる（外部DBは 100g 当たりの値しか持たないことが多いので使わない）
+    await lookupJanWithAI(jan);
   } catch (e) { fail(e); }
 }
 // 調べている間に別の商品を開いた・手で入力した場合に、結果で上書きしないための確認
@@ -332,37 +331,8 @@ function janStatus(html, cls = "") {
 }
 const stillEditing = (jan) => $("#product-dialog").open && $("#product-form").jan.value.trim() === jan;
 
-// Open Food Facts（読み取りの補助。日本の商品は載っていないことも多い）
-//   栄養成分（kcal）まで入れられたら true
-async function lookupOpenFoodFacts(jan) {
-  try {
-    // 外部DBが遅い・応答しないこともあるので、待つのは8秒まで（その後は AI に回す）
-    const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${jan}.json?fields=product_name,brands,nutriments,serving_size`,
-      { signal: AbortSignal.timeout(8000) });
-    const j = await res.json();
-    if (j.status !== 1 || !j.product || !stillEditing(jan)) return false;
-    const p = j.product, n = p.nutriments || {};
-    const f = $("#product-form");
-    if (!f.name.value) f.name.value = p.product_name || "";
-    if (!f.brand.value) f.brand.value = p.brands || "";
-    // 外部DBの値は 100g あたりとして入れる（パッケージの表示で確認・上書きする前提）
-    if (!f.kcal.value && n["energy-kcal_100g"] != null) {
-      f.serving_amount.value = 100;
-      f.serving_unit.value = "g";
-      f.kcal.value = n["energy-kcal_100g"];
-      f.protein_g.value = n.proteins_100g ?? "";
-      f.fat_g.value = n.fat_100g ?? "";
-      f.carb_g.value = n.carbohydrates_100g ?? "";
-      f.salt_eq_g.value = n.salt_100g ?? "";
-      f.dataset.source = "external_db";
-      janStatus("Open Food Facts の情報（100g当たり）を入れました。パッケージの表示と合っているか確認してください。");
-      return true;
-    }
-    return false;
-  } catch { return false; /* 補助なので失敗しても次へ */ }
-}
-
-// 外部DBに無いとき: AI（軽量モデル）が JAN でメーカー公式・小売の商品ページを調べて栄養成分を読み取る。
+// 未登録の JAN: AI が JAN でメーカー公式・小売の商品ページを調べて栄養成分を読み取る。
+//   値は「1袋」「1本」など実際に食べる単位で返る（100g当たりの表示は、1回で食べきる商品なら内容量で換算済み）。
 //   読み取りミスがありうるので、空欄だけ埋めて出典と注意点を見せ、人が確認してから登録する。
 async function lookupJanWithAI(jan) {
   const show = janStatus;
