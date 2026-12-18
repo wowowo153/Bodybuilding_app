@@ -406,6 +406,19 @@
     </form>
   </dialog>
 
+  <!-- 食事記録の日時変更 -->
+  <dialog id="time-dialog">
+    <form id="time-form" method="dialog">
+      <h3>食べた日時を変更</h3>
+      <p class="sub" id="time-label"></p>
+      <label>食べた日時<input name="eaten_at" type="datetime-local" required></label>
+      <div class="row">
+        <button value="cancel" formnovalidate>やめる</button>
+        <button value="save" class="primary grow">変更する</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" hidden></div>
 </body>
 </html>
