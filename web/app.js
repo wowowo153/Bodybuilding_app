@@ -20,8 +20,8 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 
 // ---------------------------------------------------------------- 共通
 const DAY_START_HOUR = 4; // DB の public.local_day() と同じ区切り
-function nowLocalInput() {
-  const d = new Date();
+function nowLocalInput(date = new Date()) {
+  const d = new Date(date);
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 }
@@ -1180,6 +1180,7 @@ async function loadHistory() {
   for (const e of ev.data) (groups.get(e.local_day) || groups.set(e.local_day, []).get(e.local_day)).push(e);
   for (const k of Object.keys(bodyBy)) if (!groups.has(k) && k >= since.slice(0, 10)) groups.set(k, []);
   const keys = [...groups.keys()].sort().reverse();
+  historyEvents = new Map(ev.data.map((e) => [e.id, e]));
   $("#history").innerHTML = keys.map((day) => {
     const d = dayBy[day] || {}, b = bodyBy[day] || {};
     const label = new Date(day + "T00:00:00").toLocaleDateString("ja-JP", { month: "numeric", day: "numeric", weekday: "short" });
@@ -1193,15 +1194,45 @@ async function loadHistory() {
         <span class="tier tier-${e.tier}">${e.tier}</span>
         <span class="grow">${esc(e.label || "（不明）")}${e.quantity != 1 ? " ×" + r1(e.quantity) : ""}
           <small>${fmtTime(e.eaten_at)} ${r1(e.kcal)}kcal 塩${r1(e.salt_eq_g)}g</small></span>
-        <button class="small danger">削除</button></li>`).join("")}</ul>
+        <button class="small" data-act="time">日時</button>
+        <button class="small danger" data-act="delete">削除</button></li>`).join("")}</ul>
     </div>`;
   }).join("") || "<p class='sub'>まだ記録がありません</p>";
 }
+let historyEvents = new Map();   // id → 履歴に表示中の記録（日時変更ダイアログ用）
 $("#history").addEventListener("click", async (e) => {
-  const li = e.target.closest("button")?.closest("li[data-id]");
-  if (!li || !confirm("この記録を削除しますか？")) return;
+  const btn = e.target.closest("button");
+  const li = btn?.closest("li[data-id]");
+  if (!li) return;
+  if (btn.dataset.act === "time") return openTimeDialog(historyEvents.get(li.dataset.id));
+  if (!confirm("この記録を削除しますか？")) return;
   const { error } = await sb.from("intake_events").delete().eq("id", li.dataset.id);
   if (error) fail(error); else { loadHistory(); loadQuickLists(); }
+});
+
+// 食べた日時を後から変更する（日付が変われば集計の日も自動で移る）
+let timeEditId = null;
+function openTimeDialog(ev) {
+  if (!ev) return;
+  timeEditId = ev.id;
+  $("#time-label").textContent = `${ev.label || "（不明）"}${ev.quantity != 1 ? " ×" + r1(ev.quantity) : ""}`;
+  $("#time-form").eaten_at.value = nowLocalInput(new Date(ev.eaten_at));
+  $("#time-dialog").showModal();
+}
+$("#time-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (e.submitter?.value !== "save") return $("#time-dialog").close();
+  const v = $("#time-form").eaten_at.value;
+  if (!v || !timeEditId) return;
+  const id = timeEditId, before = historyEvents.get(id)?.eaten_at;
+  const { error } = await sb.from("intake_events").update({ eaten_at: inputToIso(v) }).eq("id", id);
+  if (error) return fail(error);
+  $("#time-dialog").close();
+  toast(`日時を ${fmtTime(inputToIso(v))} に変更しました`, before && (async () => {
+    const { error } = await sb.from("intake_events").update({ eaten_at: before }).eq("id", id);
+    if (error) fail(error); else { loadHistory(); loadQuickLists(); }
+  }));
+  loadHistory(); loadQuickLists();
 });
 
 // ================================================================ 栄養バランス（目標との過不足）
@@ -1371,7 +1402,7 @@ $("#profile-form").addEventListener("submit", async (e) => {
 });
 
 // ダイアログ内で Enter を押したとき「やめる」扱いで閉じないようにする（記録ダイアログは記録する）
-for (const [form, saveOnEnter] of [["#product-form", false], ["#record-form", true], ["#menu-form", true]]) {
+for (const [form, saveOnEnter] of [["#product-form", false], ["#record-form", true], ["#menu-form", true], ["#time-form", true]]) {
   $(form).addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.isComposing || e.target.tagName !== "INPUT") return;
     e.preventDefault();
